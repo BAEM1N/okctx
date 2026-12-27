@@ -33,9 +33,15 @@ Each outline row is `[section number, heading level, title]`. If you already kno
 
 ## Wiki scale benchmark
 
+![Median BM25 latency, tokens and top-eight hits before and after SQLite indexing at 3,593 and 17,629 pages](bench/wiki.svg)
+
+The chart compares the two builds around the initial SQLite rollout. With 4.9× as many pages, the median shortlist stayed at **124 tokens**. On 17,629 pages, median search time fell from **405.73 to 134.28 ms** while the top eight contained a supporting title for 252 of 300 questions. These figures exclude page reads and inference. [Raw measurements](bench/speed.csv)
+
 ### Latest source build
 
-SQLite stores BM25 postings and per-model embeddings. Across 300 paired queries, median warm BM25 time fell from 113.89 to **70.90 ms** at 3,593 pages and from 405.73 to **134.28 ms** at 17,629 pages. This measures candidate retrieval only.
+In a separate trial on 17,629 pages, optimizing document length lookups in the incremental index reduced median latency from **192.91 to 88.14 ms**. All 300 ordered shortlists matched. [Paired results](bench/lookup.csv)
+
+SQLite tracks metadata and term frequencies per Markdown file. Normal searches reindex changed files only. Starting at 512 documents, vector search can use HNSW to find candidates and rescore them with the original vectors. Use `--exact` to score every vector.
 
 When you know the title and heading, try `okctx context "Verify a release Check the version" --scope project --focus --decision off`. In six synthetic lookups using omp with DeepSeek V4.1 Flash Eco, median tool calls fell from 3 to 1, total tokens from 7,442 to 3,475.5 and completion time from 8.64 to 7.97 seconds. This small pilot used exact names. [Measurements and reproduction](RELATED.md)
 
@@ -104,7 +110,7 @@ export PATH="$HOME/.local/bin:$PATH"
 okctx --version
 ```
 
-> **macOS v0.4.0** — [CI](https://github.com/BAEM1N/okctx/actions/runs/52106310824) passed the core tests but failed Gemma inference with Core ML. Use BM25 on macOS for now.
+> **macOS v0.4.0** — [CI](https://github.com/BAEM1N/okctx/actions/runs/52106310824) passed the core tests but failed Gemma inference with Core ML. Use BM25 on that tag. The CPU path on main passed Gemma search on macOS 26.5.2 arm64.
 
 ## Connect a coding agent
 

@@ -86,9 +86,12 @@ pub fn shortlist(
     let terms: BTreeSet<_> = rank::tokens(query).into_iter().collect();
     ensure!(!terms.is_empty(), "no searchable terms");
     let mut db = store::open(cache)?;
+    // Map pages on demand. Avoid one random metadata lookup per posting.
+    db.pragma_update(None, "mmap_size", 64 * 1024 * 1024)?;
     let tx = db.transaction()?;
     let mut bundles = vec![];
-    let (mut count, mut total) = (0i64, 0i64);
+    let mut docs = Vec::new();
+    let mut total = 0usize;
     for (prefix, root, skip) in [
         ("project", local, matches!(scope, Scope::Global)),
         ("global", global, matches!(scope, Scope::Project)),
@@ -103,51 +106,58 @@ pub fn shortlist(
             [root.as_os_str().as_encoded_bytes()],
             |r| r.get(0),
         )?;
-        let (n, len): (i64, i64) = tx.query_row(
-            "SELECT count(*),coalesce(sum(len),0) FROM docs_v2 WHERE bundle=? AND meta IS NOT NULL",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+        let mut ids = HashMap::new();
+        let mut lengths = tx.prepare(
+            "SELECT id,path,len FROM docs_v2 WHERE bundle=? AND meta IS NOT NULL ORDER BY path",
         )?;
-        count += n;
-        total += len;
-        bundles.push((prefix, id));
+        let mut rows = lengths.query([id])?;
+        while let Some(row) = rows.next()? {
+            let doc: i64 = row.get(0)?;
+            let path: String = row.get(1)?;
+            let len = usize::try_from(row.get::<_, i64>(2)?)?;
+            total += len;
+            ids.insert(doc, docs.len());
+            docs.push((prefix, doc, path, len, 0f32));
+        }
+        bundles.push((id, ids));
     }
     ensure!(!bundles.is_empty(), "no bundle");
-    let n = count as f32;
+    let n = docs.len() as f32;
     let avg = (total as f32 / n).max(1.);
     let mut matches = Vec::new();
-    let mut scores = HashMap::new();
-    let mut stmt=tx.prepare("SELECT d.id,d.path,d.len,t.tf FROM terms_v2 t JOIN docs_v2 d ON d.id=t.doc WHERE t.bundle=? AND t.term=?")?;
+    let mut stmt = tx.prepare("SELECT doc,tf FROM terms_v2 WHERE bundle=? AND term=?")?;
     for word in terms {
         matches.clear();
-        for &(prefix, bundle) in &bundles {
+        for (bundle, ids) in &bundles {
             let mut rows = stmt.query(params![bundle, word])?;
             while let Some(r) = rows.next()? {
                 let doc: i64 = r.get(0)?;
-                let f: f32 = r.get(3)?;
-                let len = usize::try_from(r.get::<_, i64>(2)?)?;
-                let path = r.get::<_, String>(1)?;
-                scores.entry((prefix, doc)).or_insert((path, 0f32));
-                matches.push((prefix, doc, len, f));
+                matches.push((
+                    *ids.get(&doc).context("missing document")?,
+                    r.get::<_, f32>(1)?,
+                ));
             }
         }
         let df = matches.len() as f32;
-        for &(prefix, doc, len, f) in &matches {
-            scores.get_mut(&(prefix, doc)).unwrap().1 += rank::weight(n, df, avg, len, f);
+        for &(i, f) in &matches {
+            docs[i].4 += rank::weight(n, df, avg, docs[i].3, f);
         }
     }
-    let mut ranked: Vec<_> = scores.into_iter().collect();
-    ranked.sort_unstable_by(|((pa, _), (a, x)), ((pb, _), (b, y))| {
-        y.total_cmp(x)
-            .then_with(|| pb.cmp(pa))
-            .then_with(|| a.cmp(b))
-    });
+    // Break ties by original project/global and path order.
+    let mut ranked: Vec<_> = (0..docs.len()).filter(|&i| docs[i].4 > 0.).collect();
+    let compare = |&a: &usize, &b: &usize| docs[b].4.total_cmp(&docs[a].4).then(a.cmp(&b));
+    if ranked.len() > limit {
+        ranked.select_nth_unstable_by(limit, compare);
+        ranked.truncate(limit);
+    }
+    ranked.sort_unstable_by(compare);
     let mut get = tx.prepare("SELECT meta FROM docs_v2 WHERE id=?")?;
     let mut out = vec![];
     if explain {
         eprintln!("sqlite bm25: shortlist")
     }
-    for ((prefix, doc), (path, score)) in ranked.into_iter().take(limit) {
+    for i in ranked {
+        let (prefix, doc, path, _, score) = &docs[i];
         let raw: String = get.query_row([doc], |r| r.get(0))?;
         let id = format!("{prefix}:{path}");
         if explain {

@@ -26,7 +26,26 @@ For the data format, see the [Open Knowledge Format specification](https://githu
 
 [MuSiQue-Ans dev v1.0](https://huggingface.co/datasets/dgslibisey/MuSiQue/tree/main) · [Scripts and per-question measurements](https://github.com/BAEM1N/okctx/tree/main/bench)
 
-### Source build · 최신 소스 빌드
+### Incremental BM25 · 증분 색인
+
+The initial incremental index (0df76db) regressed against 6464a17 on the larger wiki (192.02 vs 148.57 ms). We then replayed the same 300 questions against a copy of the 17,629-page SQLite cache. Each pair ran in randomized order (seed 42), with separate CLI processes and cached metadata. [lookup.csv](bench/lookup.csv) compares 0df76db (old) with the batched length lookup and partial sort (new). Median latency fell from 192.91 to 88.14 ms. All ordered lists matched, including 252/300 supporting-title hits at eight. The two runs had different background loads. Compare within each pair only.
+
+첫 증분 색인은 17,629개 문서에서 기존 SQLite 버전보다 느렸습니다(148.57 → 192.02ms). 같은 색인 사본과 300문항으로 문서 길이 일괄 조회와 부분 정렬 적용 전후를 다시 측정했습니다. 문항별 실행 순서를 섞고 매번 CLI를 실행했습니다. 중앙값은 192.91 → 88.14ms였고 300개 목록의 순서가 같았습니다. 상위 8개에 근거 제목이 포함된 질문은 252개였습니다. 실험별 시스템 부하가 달라 각 실험 안에서 비교해야 합니다.
+
+### Vector candidates · 벡터 후보 검색
+
+On Windows x64, we took the first 512 unique MuSiQue dev titles with up to 80 description characters. For 16 questions we warmed the Qwen3 query cache and alternated which search ran first. HNSW returned 64 candidates for full-precision scoring. The top-eight sets overlapped in **128/128** slots. Median CLI times were 122.11 ms with HNSW and 127.49 ms with exact search. The first call including encoding took 126.26 s. This small sample measures agreement with exact search, not answer accuracy or a general speedup. A separate synthetic test on 4,096 random vectors recovered 186/192 neighbors in one run.
+
+Windows에서 MuSiQue 개발 세트의 제목 512개와 설명 앞 80자를 사용했습니다. 질문 16개를 Qwen3로 미리 임베딩한 뒤 두 방식의 실행 순서를 번갈아 바꿨습니다. 후보 64개를 다시 채점한 상위 8개 집합은 전체 순회와 128개 모두 일치했습니다. 중앙값은 HNSW 122.11ms, 전체 순회 127.49ms였습니다. 최초 임베딩을 포함한 첫 호출은 126.26초가 걸렸습니다. 소규모 결과 일치도 실험이므로 정답률이나 일반적인 속도 향상으로 해석할 수 없습니다. 별도 합성 벡터 4,096개 실험에서는 이웃 192개 중 186개를 찾았습니다.
+
+```sh
+cargo build --release --locked
+python bench/vector_recall.py musique_ans_v1.0_dev.jsonl target/release/okctx
+cargo test --release --locked recall_probe -- --ignored --nocapture
+python tools/benchmark_chart.py
+```
+
+### Initial SQLite index (6464a17) · 첫 SQLite 역색인
 
 **BM25.** We ran the pre-change executable from 6d2890e and the SQLite build on each question in randomized order (seed 42). The two builds shared a warm, immutable metadata cache. The new build also had a prebuilt SQLite index. Each measurement includes process startup and the compact top-eight response. No model or page read is involved. Other local work overlapped the run. These figures describe one Windows x64 workstation.
 
@@ -46,9 +65,9 @@ The CLI uses its own BM25 weights and Korean tokenizer. It stores postings in SQ
 
 In four of 600 paired searches the ordered shortlists differed. Aggregate Any@1 and Any@8 counts were unchanged. The SQLite cache used about 1.65 MB and 7.95 MB respectively for postings, in addition to metadata.
 
-**Vector reuse.** On the 40 bilingual notes, both encoders produced identical rankings before and after the storage change. Across 12 warm repeats of the first Korean question per model, median CLI times for the file cache and SQLite were 42.19 and 49.63 ms for Gemma, 42.90 and 46.93 ms for Qwen. The cached path reused 40 document vectors and one query vector. SQLite consolidates this data but did not speed up this small vector test. Similarity still uses an exact scan in Rust.
+**Vector reuse.** On the 40 bilingual notes, both encoders produced identical rankings before and after the storage change. Across 12 warm repeats of the first Korean question per model, median CLI times for the file cache and SQLite were 42.19 and 49.63 ms for Gemma, 42.90 and 46.93 ms for Qwen. The cached path reused 40 document vectors and one query vector. SQLite consolidates this data but did not speed up this small vector test. This build used an exact scan in Rust.
 
-600회 비교 중 4회에서 후보 순서나 구성이 달라졌지만 첫 번째와 상위 8개 적중 건수는 같았습니다. 한·영 문서 40개의 벡터 검색에서는 두 모델 모두 기존과 결과 순위가 같았습니다. 모델별로 첫 한국어 질문을 12번 반복했을 때 SQLite가 파일 캐시보다 중앙값 기준 약 4~7ms 느렸습니다. 유사도는 여전히 Rust에서 전체 후보의 내적을 계산합니다.
+600회 비교 중 4회에서 후보 순서나 구성이 달라졌지만 첫 번째와 상위 8개 적중 건수는 같았습니다. 한·영 문서 40개의 벡터 검색에서는 두 모델 모두 기존과 결과 순위가 같았습니다. 모델별로 첫 한국어 질문을 12번 반복했을 때 SQLite가 파일 캐시보다 중앙값 기준 약 4~7ms 느렸습니다. 이 빌드에서는 Rust로 모든 후보의 내적을 계산했습니다.
 
 **Live omp pilot.** omp 19.6.1 used the configured DeepSeek V4.1 Flash Eco default (xhigh), with only the bash tool enabled and remote Decision off. Six synthetic code lookups on six small runbooks were run once in each mode, alternating the starting mode. Both arms used the same build, task and instructions apart from the flag. Success required both the exact final code and evidence in a tool response. Reported total tokens include cache reads across turns. Wall time covers process launch through final answer. Each median includes failures.
 

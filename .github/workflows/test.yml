@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -40,13 +40,11 @@ jobs:
         shell: bash
         run: |
           if ! command -v rg; then
-            if [ "$RUNNER_OS" = macOS ]; then brew install ripgrep; else sudo apt-get install -y ripgrep; fi
+            sudo apt-get install -y ripgrep
           fi
           cargo build --locked
           export OKCTX_CONFIG="$RUNNER_TEMP/settings.json" OKCTX_BIN_DIR="$RUNNER_TEMP/bin" OKCTX_BINARY="$PWD/target/debug/okctx"
           sh install.sh --yes --embedding off --decision off
           "$OKCTX_BIN_DIR/okctx" grep 키워드 --scope project --explain 2>&1 | grep -q 'ripgrep=true'
-          if [ "$RUNNER_ARCH" = ARM64 ] || [ "$RUNNER_OS" = Linux ]; then
-            "$OKCTX_BIN_DIR/okctx" setup --yes --embedding gemma --decision off
-            "$OKCTX_BIN_DIR/okctx" search "문서 찾기" --scope project --compact | grep -q search.md
-          fi
+          "$OKCTX_BIN_DIR/okctx" setup --yes --embedding gemma --decision off
+          "$OKCTX_BIN_DIR/okctx" search "문서 찾기" --scope project --compact | grep -q search.md

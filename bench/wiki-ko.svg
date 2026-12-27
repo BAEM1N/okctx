@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="390" viewBox="0 0 960 390" role="img">
+<title>위키 크기별 검색 시간과 응답 토큰</title>
+<rect width="960" height="390" rx="14" fill="#0D1017"/>
+<g font-family="IBM Plex Sans KR, Segoe UI, sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="32" y="44" font-size="25" fill="#ECEFF5" font-weight="700" text-anchor="start">위키 크기별 검색 시간과 응답 토큰</text>
+<text x="928" y="42" font-size="16" fill="#98A1B5" font-weight="500" text-anchor="end">MuSiQue   /   n = 300</text>
+<text x="32" y="86" font-size="17" fill="#98A1B5" font-weight="400" text-anchor="start">문서 수</text>
+<text x="178" y="86" font-size="17" fill="#98A1B5" font-weight="400" text-anchor="start">BM25 검색 중앙값 (ms)</text>
+<text x="766" y="86" font-size="17" fill="#98A1B5" font-weight="400" text-anchor="end">후보 8개 · 토큰</text>
+<text x="928" y="86" font-size="17" fill="#98A1B5" font-weight="400" text-anchor="end">근거 적중 @ 8</text>
+<path d="M32 103H928" stroke="#2E3648"/>
+<path d="M32 212H928" stroke="#2E3648"/>
+<path d="M32 321H928" stroke="#2E3648"/>
+<text x="32" y="165" font-size="23" fill="#ECEFF5" font-weight="600" text-anchor="start">3,593</text>
+<rect x="178" y="129" width="104.78" height="20" rx="3" fill="#98A1B5"/>
+<text x="295" y="145" font-size="18" fill="#98A1B5" font-weight="600" text-anchor="start">113.89</text>
+<text x="766" y="145" font-size="19" fill="#98A1B5" font-weight="600" text-anchor="end">124</text>
+<text x="928" y="145" font-size="18" fill="#98A1B5" font-weight="600" text-anchor="end">263 / 300</text>
+<rect x="178" y="168" width="65.23" height="20" rx="3" fill="#9DB8FF"/>
+<text x="255" y="184" font-size="18" fill="#9DB8FF" font-weight="600" text-anchor="start">70.90</text>
+<text x="766" y="184" font-size="19" fill="#9DB8FF" font-weight="600" text-anchor="end">124</text>
+<text x="928" y="184" font-size="18" fill="#9DB8FF" font-weight="600" text-anchor="end">263 / 300</text>
+<text x="32" y="274" font-size="23" fill="#ECEFF5" font-weight="600" text-anchor="start">17,629</text>
+<rect x="178" y="238" width="373.27" height="20" rx="3" fill="#98A1B5"/>
+<text x="563" y="254" font-size="18" fill="#98A1B5" font-weight="600" text-anchor="start">405.73</text>
+<text x="766" y="254" font-size="19" fill="#98A1B5" font-weight="600" text-anchor="end">124</text>
+<text x="928" y="254" font-size="18" fill="#98A1B5" font-weight="600" text-anchor="end">252 / 300</text>
+<rect x="178" y="277" width="123.54" height="20" rx="3" fill="#9DB8FF"/>
+<text x="314" y="293" font-size="18" fill="#9DB8FF" font-weight="600" text-anchor="start">134.28</text>
+<text x="766" y="293" font-size="19" fill="#9DB8FF" font-weight="600" text-anchor="end">124</text>
+<text x="928" y="293" font-size="18" fill="#9DB8FF" font-weight="600" text-anchor="end">252 / 300</text>
+<rect x="32" y="347" width="15" height="15" rx="3" fill="#98A1B5"/>
+<text x="57" y="361" font-size="17" fill="#98A1B5" font-weight="500" text-anchor="start">매번 토큰화</text>
+<rect x="307" y="347" width="15" height="15" rx="3" fill="#9DB8FF"/>
+<text x="332" y="361" font-size="17" fill="#9DB8FF" font-weight="500" text-anchor="start">SQLite 역색인 재사용</text>
+<text x="928" y="361" font-size="16" fill="#98A1B5" font-weight="400" text-anchor="end">Windows x64  ·  캐시 준비 후</text>
+</g>
+</svg>

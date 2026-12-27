@@ -33,6 +33,10 @@ try {
         [void]$notice.AppendLine("=== $($dep.name) $($dep.version) | $($dep.license) ===")
         [void]$notice.AppendLine("https://crates.io/crates/$($dep.name)/$($dep.version)")
         $files = Get-ChildItem -LiteralPath (Split-Path $dep.manifest_path) -File | Where-Object Name -Match '^(LICENSE|LICENCE|COPYING|NOTICE)'
+        # The published crate omits LICENSE. Use the copy from its exact upstream commit.
+        if (!$files -and $dep.name -eq 'usearch' -and $dep.version -eq '2.26.6') {
+            $files = Get-Item -LiteralPath 'LICENSE-usearch'
+        }
         if (!$files) { throw "Missing license for $($dep.name)" }
         foreach ($file in $files) {
             [void]$notice.AppendLine($file.Name)
@@ -43,6 +47,8 @@ try {
     $stage = Join-Path $PWD ("target/release-package-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory "$stage/okctx-runtime","$stage/okf" -Force | Out-Null
     Copy-Item "$runtime/onnxruntime.dll","$runtime/LICENSE","$runtime/ThirdPartyNotices.txt" "$stage/okctx-runtime"
+    New-Item -ItemType Directory "$stage/bench" | Out-Null
+    Copy-Item 'bench/wiki.svg','bench/wiki-ko.svg','bench/speed.csv','bench/lookup.csv' "$stage/bench"
     # Include the reader guides linked from the two READMEs, independent of the compiled agent instructions.
     New-Item -ItemType Directory -Path "$stage/docs" | Out-Null
     foreach ($page in 'index','Start','Agents','Context','Capture','Search','Decision','Evidence','CLI','Audit') {
