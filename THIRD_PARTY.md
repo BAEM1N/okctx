@@ -4,6 +4,7 @@ The source repository contains integration code and pinned download scripts. Mod
 
 | Component | Use | Source |
 |---|---|---|
+| SQLite via rusqlite | Bundled local cache for BM25 postings and normalized embeddings | [rusqlite](https://github.com/rusqlite/rusqlite) · [SQLite](https://sqlite.org/) |
 | ONNX Runtime 1.32.0 | Optional local CPU inference. The Windows ZIP includes the runtime DLL, LICENSE and ThirdPartyNotices.txt under okctx-runtime. | [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime/tree/v1.32.0) |
 | EmbeddingGemma 2 | Optional text-only quantized model | [Model card](https://huggingface.co/google/embeddinggemma-2) · [Pinned ONNX conversion](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) |
 | Qwen3-Embedding-0.6B | Optional quantized model | [Model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) · [Pinned ONNX conversion](https://huggingface.co/onnx-community/Qwen3-Embedding-0.6B-ONNX/tree/c25a394dd583836952667c12f008335071b3f43d) |

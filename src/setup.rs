@@ -97,6 +97,7 @@ fn prepare(backend: Backend) -> Result<()> {
         command.args(["-NoProfile", "-NonInteractive", "-File"]);
     }
     let status = command
+        .env("OKCTX_MODELS", &root)
         .arg(script)
         .arg(backend.to_possible_value().unwrap().get_name())
         .stdout(std::process::Stdio::null())

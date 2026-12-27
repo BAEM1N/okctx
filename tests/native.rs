@@ -341,3 +341,39 @@ fn agent_is_standalone() {
     }
     assert!(!root.join("cache").exists());
 }
+
+#[test]
+fn focus_requires_unambiguous_evidence() {
+    let root = fixture("focus");
+    fs::copy("okf/release.md", root.join("okf/release.md")).unwrap();
+    let query = "Verify a release Check the version";
+    let (out, explain) = run(
+        &root,
+        &[
+            "context",
+            query,
+            "--focus",
+            "--decision",
+            "jev",
+            "--explain",
+            "--budget",
+            "115",
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(out.len() <= 115 && v["next"].is_number());
+    assert_eq!(v["id"], "project:release.md");
+    assert_eq!(v["section"], 2);
+    assert!(explain.contains("focus=local") && !explain.contains("provider"));
+    for q in [
+        "compare Verify a release Check the version",
+        "Verify a release Check the version Check service health",
+        "Verify a release",
+    ] {
+        let (out, _) = run(&root, &["context", q, "--focus"]);
+        assert!(out.contains("\"kind\":\"search\""));
+    }
+    fs::copy("okf/release.md", root.join("okf/other.md")).unwrap();
+    let (out, _) = run(&root, &["context", query, "--focus", "--refresh"]);
+    assert!(out.contains("\"kind\":\"search\""));
+}

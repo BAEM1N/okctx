@@ -4,7 +4,7 @@ case "${1:-gemma}" in
   gemma|qwen|both) model=${1:-gemma} ;;
   *) echo "usage: install-models.sh [gemma|qwen|both]" >&2; exit 2;;
 esac
-base=${OKCTX_MODELS:-"$HOME/.cache/okctx"}
+base=${OKCTX_MODELS:-"$HOME/.okctx/models"}
 verify() {
   if command -v sha256sum >/dev/null; then digest=$(sha256sum "$1" | cut -d' ' -f1)
   else digest=$(shasum -a 256 "$1" | cut -d' ' -f1); fi

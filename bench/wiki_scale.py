@@ -30,7 +30,14 @@ parser.add_argument(
     action="store_true",
     help="Measure search through first read or direct passage retrieval",
 )
+parser.add_argument(
+    "--compare", type=Path, help="Pre-change executable for a paired warm BM25 run"
+)
 args = parser.parse_args()
+if args.compare:
+    args.compare = args.compare.resolve()
+    if args.workflow or args.passages:
+        parser.error("choose one mode")
 if args.workflow and args.passages:
     parser.error("choose one mode")
 exe = args.okctx.resolve()
@@ -266,10 +273,10 @@ def run(root, subset):
     index.write_text(listing, encoding="utf8", newline="\n")
     print("pages", len(subset), "catalog tokens", sum(map(count, catalog)), flush=True)
 
-    def search(q, flag):
+    def search(q, flag, binary=exe):
         cp = subprocess.run(
             [
-                exe,
+                binary,
                 "search",
                 "--scope",
                 "project",
@@ -298,6 +305,43 @@ def run(root, subset):
     (cache,) = (root / "cache").glob("v4-*.json")
     assert len(json.loads(cache.read_bytes())) == len(subset)
     print("index seconds", round(perf_counter() - start, 2), flush=True)
+    if args.compare:
+        order = random.Random(42)
+        print(
+            "postings bytes",
+            sum(p.stat().st_size for p in cache.parent.glob("search.sqlite3*")),
+            flush=True,
+        )
+        for i in sample:
+            q = data[i]["question"]
+            gold = {
+                p["title"].strip() for p in data[i]["paragraphs"] if p["is_supporting"]
+            }
+            runs = [("old", args.compare), ("new", exe)]
+            order.shuffle(runs)
+            results = {}
+            for label, binary in runs:
+                os.utime(cache, None)
+                start = perf_counter()
+                out = search(q, "--cached", binary)
+                elapsed = round((perf_counter() - start) * 1000, 2)
+                rows = json.loads(out)
+                results[label] = rows
+                writer.writerow(
+                    [
+                        len(subset),
+                        i,
+                        label,
+                        elapsed,
+                        count(out),
+                        int(any(t in gold for k, t in rows[:1])),
+                        len(gold.intersection(t for k, t in rows)),
+                    ]
+                )
+            if results["old"] != results["new"]:
+                print("rank change", len(subset), i, flush=True)
+        db.close()
+        return
     if args.workflow:
         workflow(root, subset, env, db, index, search, cache)
         db.close()
@@ -369,7 +413,11 @@ def run(root, subset):
 
 with args.output.open("w", encoding="utf8", newline="") as f:
     writer = csv.writer(f, lineterminator="\n")
-    if args.workflow:
+    if args.compare:
+        writer.writerow(
+            ["pages", "question", "version", "ms", "tokens", "first", "found"]
+        )
+    elif args.workflow:
         writer.writerow(
             [
                 "pages",

@@ -33,6 +33,15 @@ Each outline row is `[section number, heading level, title]`. If you already kno
 
 ## Wiki scale benchmark
 
+### Latest source build
+
+SQLite stores BM25 postings and per-model embeddings. Across 300 paired queries, median warm BM25 time fell from 113.89 to **70.90 ms** at 3,593 pages and from 405.73 to **134.28 ms** at 17,629 pages. This measures candidate retrieval only.
+
+When you know the title and heading, try `okctx context "Verify a release Check the version" --scope project --focus --decision off`. In six synthetic lookups using omp with DeepSeek V4.1 Flash Eco, median tool calls fell from 3 to 1, total tokens from 7,442 to 3,475.5 and completion time from 8.64 to 7.97 seconds. This small pilot used exact names. [Measurements and reproduction](RELATED.md)
+
+<details>
+<summary>v0.4.0 comparison from search through first read</summary>
+
 We measured **time from query to returned text** on the same 300 English MuSiQue questions using fixed tool calls. A hit requires at least one annotated supporting paragraph in the response. Medians include misses.
 
 | Tool sequence | Hits (3,593 pages) | Tokens | ms | Hits (17,629 pages) | Tokens | ms |
@@ -48,6 +57,8 @@ We measured **time from query to returned text** on the same 300 English MuSiQue
 On the larger wiki, okctx and full-text FTS5 opened the same supporting page for **144 questions**. Median costs on this subset were **213.5 tokens and 420.13 ms** for okctx and **210.5 tokens and 37.02 ms** for FTS5. Across all 300 questions, okctx returned every required paragraph once. Eight-passage FTS5 did so 31 times.
 
 The first three methods list up to eight candidates and open the first with `okctx read`. The last two return paragraphs directly. Tokens and times are medians. SQLite FTS5 ran in memory. CLI times include startup. Model latency, total conversation tokens and answer accuracy are outside this test. [Paired results and reproduction steps](RELATED.md)
+
+</details>
 
 <details>
 <summary>Korean and English keyword search and CPU embeddings</summary>

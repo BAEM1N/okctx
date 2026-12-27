@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,53 @@ pub fn tokens(s: &str) -> Vec<String> {
     out
 }
 
+pub(super) fn visit(hit: &Hit, mut f: impl FnMut(String, f32)) -> usize {
+    let m = &hit.meta;
+    let mut len = 0;
+    for (field, weight) in [
+        (m.title.as_str(), 4.),
+        (&m.tags.join(" "), 3.),
+        (hit.id.split_once(':').unwrap().1, 1.5),
+        (&m.kind, 1.),
+        (&m.description, 1.),
+    ] {
+        for token in tokens(field) {
+            len += 1;
+            f(token, weight);
+        }
+    }
+    len
+}
+
+pub(super) fn weight(n: f32, df: f32, avg: f32, len: usize, f: f32) -> f32 {
+    let norm = 1.2 * (0.25 + 0.75 * len as f32 / avg);
+    ((n + 1.) / (df + 0.5)).ln() * 2.2 * f / (f + norm)
+}
+
+pub(super) fn scan(hits: &[Hit], terms: &BTreeSet<String>) -> Vec<f32> {
+    let mut df = HashMap::new();
+    let mut total = 0;
+    let mut rows = vec![];
+    for hit in hits {
+        let mut tf = BTreeMap::new();
+        let len = visit(hit, |word, w| {
+            if terms.contains(&word) {
+                *tf.entry(word).or_insert(0f32) += w;
+            }
+        });
+        for word in tf.keys() {
+            *df.entry(word.clone()).or_insert(0f32) += 1.;
+        }
+        total += len;
+        rows.push((tf, len));
+    }
+    let n = hits.len() as f32;
+    let avg = (total as f32 / n).max(1.);
+    rows.into_iter()
+        .map(|(tf, len)| tf.iter().map(|(w, f)| weight(n, df[w], avg, len, *f)).sum())
+        .collect()
+}
+
 pub fn rank(
     hits: Vec<Hit>,
     query: &str,
@@ -46,7 +93,7 @@ pub fn rank(
     rerank: bool,
 ) -> Result<Vec<Hit>> {
     let mut result = vec![];
-    let terms: HashSet<_> = tokens(query).into_iter().collect();
+    let terms: BTreeSet<_> = tokens(query).into_iter().collect();
     ensure!(!terms.is_empty(), "no searchable terms");
     let mut mode = settings.mode;
     let sims = if mode == Mode::Bm25 {
@@ -73,46 +120,14 @@ pub fn rank(
         }
         return Ok(result);
     }
-    let mut df = HashMap::new();
-    let mut total = 0usize;
-    let n = hits.len() as f32;
-    let mut rows = vec![];
-    for (hit, sim) in hits.into_iter().zip(sims) {
-        let m = &hit.meta;
-        let mut tf = HashMap::new();
-        let mut len = 0;
-        for (field, weight) in [
-            (m.title.as_str(), 4.),
-            (&m.tags.join(" "), 3.),
-            (hit.id.split_once(':').unwrap().1, 1.5),
-            (&m.kind, 1.),
-            (&m.description, 1.),
-        ] {
-            if mode == Mode::Semantic {
-                break;
-            }
-            for token in tokens(field) {
-                len += 1;
-                if terms.contains(&token) {
-                    *tf.entry(token).or_insert(0f32) += weight;
-                }
-            }
-        }
-        for word in tf.keys() {
-            *df.entry(word.clone()).or_insert(0f32) += 1.;
-        }
-        total += len;
-
-        rows.push((hit, tf, len, sim));
-    }
-    let avg = (total as f32 / n).max(1.);
+    let scores = if mode == Mode::Semantic {
+        vec![0.; hits.len()]
+    } else {
+        postings::scores(&hits, &terms, cache, refresh, explain)
+            .unwrap_or_else(|| scan(&hits, &terms))
+    };
     let mut ranked = vec![];
-    for (hit, tf, len, sim) in rows {
-        let norm = 1.2 * (0.25 + 0.75 * len as f32 / avg);
-        let bm = tf
-            .iter()
-            .map(|(w, f)| ((n + 1.) / (df[w] + 0.5)).ln() * 2.2 * f / (f + norm))
-            .sum::<f32>();
+    for ((hit, sim), bm) in hits.into_iter().zip(sims).zip(scores) {
         let score = match mode {
             Mode::Bm25 => bm,
             Mode::Semantic => sim,

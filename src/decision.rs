@@ -208,6 +208,14 @@ pub struct Plan {
     reason: Option<String>,
 }
 
+pub const SINGLE_LIMIT: usize = 3;
+
+pub fn comparison(q: &str) -> bool {
+    let lower = q.to_lowercase();
+    ["비교", "차이", "종합", "전후", "compare", "versus", " vs "]
+        .iter()
+        .any(|w| lower.contains(w))
+}
 impl Plan {
     pub fn constrain(&mut self, disabled: bool) {
         if disabled && self.mode != Mode::Bm25 {
@@ -314,11 +322,9 @@ impl Router {
                     }
                     if a.depth == "single"
                         && a.depth_probability >= self.threshold
-                        && !["비교", "차이", "종합", "전후", "compare", "versus", " vs "]
-                            .iter()
-                            .any(|w| q.to_lowercase().contains(w))
+                        && !comparison(q)
                     {
-                        p.limit = 3
+                        p.limit = SINGLE_LIMIT
                     }
                     p.answer = Some(a);
                 }

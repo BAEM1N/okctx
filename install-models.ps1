@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([ValidateSet('gemma','qwen','both')][string]$Model = 'gemma')
 $ErrorActionPreference = 'Stop'
-$root = if ($env:OKCTX_MODELS) { $env:OKCTX_MODELS } else { Join-Path $HOME '.cache/okctx' }
+$root = if ($env:OKCTX_MODELS) { $env:OKCTX_MODELS } else { Join-Path $HOME '.okctx/models' }
 $models = @{
     gemma = @{
         repo = 'embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0'

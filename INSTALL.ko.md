@@ -128,6 +128,10 @@ okctx config --decision off
 
 Jev는 `/v1/systemone`, OpenAI·Gemini·custom은 `/v1/decisions` 형식을 사용합니다. 별칭이 다르면 `--decision-model`을 지정하세요. 기본 선택 확률 기준은 0.75, 제한 시간은 2,500ms입니다. 오류 또는 낮은 확률이면 로컬 설정을 사용합니다.
 
+## 사용자 설정 위치
+
+최신 소스 빌드는 ~/.okctx 아래에 settings.json, cache, models를 둡니다. OKCTX_CONFIG, OKCTX_CACHE, OKCTX_MODELS를 지정하면 해당 경로를 우선합니다. v0.4.0에서 쓰던 ~/.config/okctx/settings.json과 ~/.cache/okctx의 모델도 인식합니다. okctx paths로 사용 중인 경로를 확인하세요.
+
 ## 문제 해결
 
 | 증상 | 확인할 내용 |

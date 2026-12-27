@@ -166,36 +166,66 @@ impl Encoder {
 }
 
 pub fn model_dir() -> Result<PathBuf> {
-    Ok(env::var_os("OKCTX_MODELS")
-        .map(PathBuf::from)
-        .unwrap_or(env::home_dir().context("home")?.join(".cache/okctx")))
+    if let Some(path) = env::var_os("OKCTX_MODELS") {
+        return Ok(path.into());
+    }
+    let home = env::home_dir().context("home")?;
+    let path = home.join(".okctx/models");
+    let old = home.join(".cache/okctx");
+    if !path.exists()
+        && ["gemma", "qwen"]
+            .iter()
+            .any(|name| old.join(name).join("model_quantized.onnx").is_file())
+    {
+        return Ok(old);
+    }
+    Ok(path)
 }
 
-// Store normalized floats without the input string. Bound query storage to 128 slots.
-// The full digest in each slot guards against collisions and stale reads.
-fn read_vector(path: &Path, key: &blake3::Hash, width: usize) -> Option<Vec<f32>> {
-    let buf = fs::read(path).ok()?;
-    if buf.len() != 32 + 4 * width || buf[..32] != key.as_bytes()[..] {
+fn read_vector(
+    db: &rusqlite::Connection,
+    model: Model,
+    slot: &str,
+    key: &blake3::Hash,
+) -> Option<Vec<f32>> {
+    let mut stmt = db
+        .prepare_cached("SELECT vector FROM vectors_v1 WHERE model=? AND slot=? AND digest=?")
+        .ok()?;
+    let buf = stmt
+        .query_row(
+            rusqlite::params![model.name(), slot, key.as_bytes().as_slice()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .ok()?;
+    if buf.len() != 4 * model.width() {
         return None;
     }
-    let v: Vec<f32> = buf[32..]
+    let v: Vec<f32> = buf
         .chunks_exact(4)
         .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
         .collect();
     let norm = v.iter().map(|x| x * x).sum::<f32>();
     ((norm - 1.).abs() < 0.001).then_some(v)
 }
-fn write_vector(path: &Path, key: &blake3::Hash, v: &[f32]) -> Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut buf = key.as_bytes().to_vec();
+
+fn write_vector(
+    db: &rusqlite::Connection,
+    model: Model,
+    slot: &str,
+    key: &blake3::Hash,
+    v: &[f32],
+) -> Result<()> {
+    let mut buf = Vec::with_capacity(4 * v.len());
     for x in v {
-        buf.extend_from_slice(&x.to_le_bytes())
+        buf.extend(x.to_le_bytes())
     }
-    fs::write(&tmp, buf)?;
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(tmp);
-        return Err(e.into());
-    }
+    db.prepare_cached("INSERT OR REPLACE INTO vectors_v1 VALUES(?,?,?,?)")?
+        .execute(rusqlite::params![
+            model.name(),
+            slot,
+            key.as_bytes().as_slice(),
+            buf
+        ])?;
     Ok(())
 }
 
@@ -237,21 +267,29 @@ fn add_scores(
                 .to_le_bytes(),
         );
     }
-    let dir = cache.join(format!("native-v1-{}", model.name()));
-    fs::create_dir_all(&dir)?;
+    let db = store::open(cache)
+        .map_err(|err| eprintln!("vector cache: {err}"))
+        .ok();
+    // Reuse one read snapshot for consecutive hits. Drop before inference/writes.
+    let mut snapshot = None;
     let mut encoder = None;
     let mut misses = 0usize;
     let mut get = |body: &str, title: Option<&str>| -> Result<Vec<f32>> {
         let text = model.input(body, title);
         let key = stamp.clone().update(text.as_bytes()).finalize();
-        let file = if title.is_none() {
-            format!("q-{}.bin", key.as_bytes()[0] % 128)
+        let slot = if title.is_none() {
+            format!("q-{}", key.as_bytes()[0] % 128)
         } else {
-            format!("{}.bin", key.to_hex())
+            key.to_hex().to_string()
         };
-        let path = dir.join(file);
-        if !refresh && let Some(v) = read_vector(&path, &key, model.width()) {
-            return Ok(v);
+        if !refresh && let Some(db) = &db {
+            if snapshot.is_none() {
+                snapshot = db.unchecked_transaction().ok();
+            }
+            if let Some(v) = read_vector(db, model, &slot, &key) {
+                return Ok(v);
+            }
+            snapshot = None;
         }
         if encoder.is_none() {
             encoder = Some(Encoder::load(
@@ -263,7 +301,9 @@ fn add_scores(
         }
         let v = encoder.as_mut().unwrap().encode(&text)?;
         misses += 1;
-        if let Err(err) = write_vector(&path, &key, &v) {
+        if let Some(db) = &db
+            && let Err(err) = write_vector(db, model, &slot, &key, &v)
+        {
             eprintln!("vector cache: {err}");
         }
         Ok(v)

@@ -11,6 +11,16 @@ okctx context project:release.md --section 2 --budget 110
 
 The first call returns `kind=outline`. Pick a row by heading. The second call returns a page of the selected section. To get metadata instead, use `--summary` with the ID.
 
+## Read a matching section in one call
+
+On a source build, try this in the repository root.
+
+    okctx context "Verify a release Check the version" --scope project --focus --decision off
+
+With a unique title and matching heading, the CLI returns a bounded read directly. A single-heading document can also be read by exact title. With an optional decision provider, a confident single-document decision allows a matching section on the first ranked page. Comparison requests and ambiguous headings keep the candidate list. Without --focus the response contract stays unchanged.
+
+If a read contains next, use its returned id and section with --offset. For a search response, select a document normally. A remote decision adds a round trip on a cache miss.
+
 ## Decode JSON without guessing
 
 | kind | Payload |

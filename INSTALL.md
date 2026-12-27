@@ -90,7 +90,7 @@ Search only the project with `--scope project` when personal knowledge is out of
 
 Use `okctx paths` to inspect discovery. Project lookup checks `okf/`, `.okf/` and `docs/okf/` upwards to a Git or project.yaml boundary. Personal knowledge defaults to `~/.okf`. The flags `--project` and `--global` take precedence over `OKCTX_PROJECT` and `OKCTX_GLOBAL`. A local `okctx.global` beside the executable can also specify a personal bundle.
 
-Settings default to `~/.config/okctx/settings.json` (`OKCTX_CONFIG`). Metadata, embedding and decision caches default to `~/.cache/okctx` (`OKCTX_CACHE`). Model files use `OKCTX_MODELS` or the same default location. Caches can retain paths, plaintext metadata and derived vectors after source deletion. Use a private directory. See [security notes](SECURITY.md).
+The source build uses ~/.okctx/settings.json (OKCTX_CONFIG), ~/.okctx/cache (OKCTX_CACHE) and ~/.okctx/models (OKCTX_MODELS). Run okctx paths to check the active paths. The v0.4.0 release uses ~/.config/okctx/settings.json and ~/.cache/okctx. The source build still recognizes earlier settings and model installations. Caches can retain paths, plaintext metadata and derived vectors after source deletion. Use a private directory. See [security notes](SECURITY.md).
 
 By default search checks file size and modification time. `--cached` can reuse the index for 60 seconds. Tree and grep also use this cache. Run `okctx tree --refresh` to refresh the index or `okctx search "term" --refresh` to recompute search inputs. Reading a section always opens the source document.
 

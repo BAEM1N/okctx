@@ -31,6 +31,10 @@ okctx agent --help
 |---|---|
 | `OKCTX_PROJECT` | `okf/`, `.okf/`, `docs/okf/` |
 | `OKCTX_GLOBAL` | `$HOME/.okf` |
-| `OKCTX_CONFIG` | `$HOME/.config/okctx/settings.json` |
-| `OKCTX_CACHE` | `$HOME/.cache/okctx` |
-| `OKCTX_MODELS` | `$HOME/.cache/okctx` |
+| `OKCTX_CONFIG` | `$HOME/.okctx/settings.json` |
+| `OKCTX_CACHE` | `$HOME/.okctx/cache` |
+| `OKCTX_MODELS` | `$HOME/.okctx/models` |
+
+Without overrides, the CLI reads the previous ~/.config/okctx/settings.json until the new settings file exists. If the new model folder is absent, previously installed weights under ~/.cache/okctx are reused. Run okctx paths to check the active locations.
+
+For 256 or more documents in scope, cache/search.sqlite3 stores BM25 postings keyed by ordered search metadata. The same database caches embeddings per model. Rust computes exact dot products. Use --refresh to pick up Markdown edits immediately.

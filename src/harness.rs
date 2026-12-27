@@ -18,6 +18,9 @@ pub struct Request {
     /// Return description and tags with a search hit, or metadata for an ID
     #[arg(long, conflicts_with = "section")]
     summary: bool,
+    /// Resolve a unique title and heading locally, or follow a confident single-document decision
+    #[arg(long, conflicts_with_all=["section","summary"])]
+    focus: bool,
     /// Read a numbered section of a scoped document
     #[arg(long)]
     section: Option<usize>,
@@ -194,6 +197,55 @@ fn emit(r: &Request, kind: &str, mut rows: Vec<Value>, text: Option<&str>) -> Re
 fn summary(h: &Hit) -> Value {
     json!([h.id, h.meta.title, h.meta.description, h.meta.tags])
 }
+fn contains_phrase(query: &str, phrase: &str) -> bool {
+    let phrase = phrase.trim().to_lowercase();
+    if phrase.is_empty() {
+        return false;
+    }
+    query.match_indices(&phrase).any(|(i, _)| {
+        !query[..i].ends_with(char::is_alphanumeric)
+            && !query[i + phrase.len()..].starts_with(char::is_alphanumeric)
+    })
+}
+
+fn focus(r: &mut Request, local: &Path, global: &Path, id: &str, single: bool) -> Result<bool> {
+    let path = document(local, global, id)?;
+    let raw = fs::read_to_string(path)?;
+    let Some((meta, body)) = parse(&raw, id.split_once(':').unwrap().1)? else {
+        return Ok(false);
+    };
+    let query = r.query.trim().to_lowercase();
+    if !single && !contains_phrase(&query, &meta.title) {
+        return Ok(false);
+    }
+    let title_lower = meta.title.to_lowercase();
+    let hs = sections(body);
+    let mut matched = hs.iter().enumerate().filter(|(_, (_, _, title))| {
+        title.to_lowercase() != title_lower && contains_phrase(&query, title)
+    });
+    let selected = match (matched.next(), matched.next()) {
+        (Some((i, _)), None) => i,
+        (None, None) if hs.len() == 1 && (single || meta.title.to_lowercase() == query) => 0,
+        _ => return Ok(false),
+    };
+    let (start, level, _) = hs[selected];
+    let end = hs[selected + 1..]
+        .iter()
+        .find(|h| h.1 <= level)
+        .map_or(body.len(), |h| h.0);
+    if r.explain {
+        eprintln!(
+            "focus={} section={}",
+            if single { "decision" } else { "local" },
+            selected + 1
+        )
+    }
+    r.query = id.to_owned();
+    r.section = Some(selected + 1);
+    emit(r, "read", vec![], Some(&body[start..end]))?;
+    Ok(true)
+}
+
 pub fn run(
     mut r: Request,
     home: &Path,
@@ -297,7 +349,15 @@ pub fn run(
         );
         branch = Some(q);
     }
-    let mut hits = tree::collect(local, global, r.scope, branch, cache, !r.refresh, r.refresh)?;
+    let mut hits = tree::collect(
+        local.clone(),
+        global.clone(),
+        r.scope,
+        branch,
+        cache,
+        !r.refresh,
+        r.refresh,
+    )?;
     if via == Via::Tree && r.via == Via::Auto && !scoped {
         if let Some(topic) = q
             .strip_suffix(" 문서 뭐 있어?")
@@ -334,9 +394,34 @@ pub fn run(
         std::mem::take(&mut r.routing),
         false,
     )?;
-    let found = retrieve(
-        hits, q, cache, settings, r.mode, r.explain, limit, r.refresh, r.rrf, r.rerank, true,
+    let q = q.to_owned();
+    if r.focus
+        && !decision::comparison(&q)
+        && r.offset == 0
+        && r.mode.is_none_or(|m| m == Mode::Bm25)
+    {
+        let lower = q.to_lowercase();
+        let mut matches = hits
+            .iter()
+            .filter(|h| contains_phrase(&lower, &h.meta.title));
+        if let Some(hit) = matches.next()
+            && matches.next().is_none()
+            && focus(&mut r, &local, &global, &hit.id, false)?
+        {
+            return Ok(());
+        }
+    }
+    let (found, single) = retrieve(
+        hits, &q, cache, settings, r.mode, r.explain, limit, r.refresh, r.rrf, r.rerank, true,
     )?;
+    if r.focus
+        && single
+        && r.offset == 0
+        && let Some(hit) = found.first()
+        && focus(&mut r, &local, &global, &hit.id, true)?
+    {
+        return Ok(());
+    }
     let rows = found
         .iter()
         .map(|h| {

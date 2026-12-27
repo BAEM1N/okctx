@@ -26,6 +26,52 @@ For the data format, see the [Open Knowledge Format specification](https://githu
 
 [MuSiQue-Ans dev v1.0](https://huggingface.co/datasets/dgslibisey/MuSiQue/tree/main) · [Scripts and per-question measurements](https://github.com/BAEM1N/okctx/tree/main/bench)
 
+### Source build · 최신 소스 빌드
+
+**BM25.** We ran the pre-change executable from 6d2890e and the SQLite build on each question in randomized order (seed 42). The two builds shared a warm, immutable metadata cache. The new build also had a prebuilt SQLite index. Each measurement includes process startup and the compact top-eight response. No model or page read is involved. Other local work overlapped the run. These figures describe one Windows x64 workstation.
+
+두 빌드에 같은 질문을 입력하되 실행 순서는 문항마다 섞었습니다. 메타데이터와 SQLite 색인은 준비된 상태입니다. CLI 실행부터 후보 8개를 받기까지 측정했습니다. 색인 생성과 본문 읽기는 제외했습니다. 다른 작업이 함께 실행된 Windows PC 한 대의 결과입니다.
+
+| Pages | Build | Median ms | P95 ms | Any@1 | Any@8 |
+|---:|---|---:|---:|---:|---:|
+| 3,593 | old | 113.89 | 121.33 | 203 | 263 |
+| 3,593 | new | 70.90 | 81.38 | 203 | 263 |
+| 17,629 | old | 405.73 | 429.62 | 194 | 252 |
+| 17,629 | new | 134.28 | 151.43 | 194 | 252 |
+
+
+The CLI uses its own BM25 weights and Korean tokenizer. It stores postings in SQLite for scopes with 256 or more documents. When ordered search fields change, it rebuilds that snapshot. The metadata cache is still read on each invocation. The older scorer used unordered floating-point accumulation. The new scorer sums in term order, so near-ties can change rank. See the earlier release measurements below for a **different** task that includes a read.
+
+기존 한글 토큰화와 필드별 가중치를 유지했습니다. 범위 내 문서가 256개 이상이면 단어별 문서와 점수를 SQLite에 저장합니다. 검색 필드가 달라지면 해당 범위의 역색인을 다시 만듭니다. 매 호출마다 메타데이터는 계속 읽습니다. 점수를 일정한 단어 순서로 합산하도록 바꿔 근소한 차이로 순서가 달라질 수 있습니다.
+
+In four of 600 paired searches the ordered shortlists differed. Aggregate Any@1 and Any@8 counts were unchanged. The SQLite cache used about 1.65 MB and 7.95 MB respectively for postings, in addition to metadata.
+
+**Vector reuse.** On the 40 bilingual notes, both encoders produced identical rankings before and after the storage change. Across 12 warm repeats of the first Korean question per model, median CLI times for the file cache and SQLite were 42.19 and 49.63 ms for Gemma, 42.90 and 46.93 ms for Qwen. The cached path reused 40 document vectors and one query vector. SQLite consolidates this data but did not speed up this small vector test. Similarity still uses an exact scan in Rust.
+
+600회 비교 중 4회에서 후보 순서나 구성이 달라졌지만 첫 번째와 상위 8개 적중 건수는 같았습니다. 한·영 문서 40개의 벡터 검색에서는 두 모델 모두 기존과 결과 순위가 같았습니다. 모델별로 첫 한국어 질문을 12번 반복했을 때 SQLite가 파일 캐시보다 중앙값 기준 약 4~7ms 느렸습니다. 유사도는 여전히 Rust에서 전체 후보의 내적을 계산합니다.
+
+**Live omp pilot.** omp 19.6.1 used the configured DeepSeek V4.1 Flash Eco default (xhigh), with only the bash tool enabled and remote Decision off. Six synthetic code lookups on six small runbooks were run once in each mode, alternating the starting mode. Both arms used the same build, task and instructions apart from the flag. Success required both the exact final code and evidence in a tool response. Reported total tokens include cache reads across turns. Wall time covers process launch through final answer. Each median includes failures.
+
+| Mode | Correct | Tool calls | Total tokens | Seconds |
+|---|---:|---:|---:|---:|
+| Staged | 5/6 | 3 | 7,442 | 8.64 |
+| --focus | 6/6 | 1 | 3,475.5 | 7.97 |
+
+실제 omp에서는 제목과 절 이름이 정확히 주어진 합성 질문 6개를 각각 두 번 실행했습니다. 모델은 DeepSeek V4.1 Flash Eco 기본 설정을 사용했고, 원격 판단은 껐습니다. 답과 근거를 모두 확인한 경우만 성공입니다. 토큰은 여러 턴의 캐시 입력을 포함한 합계이고 시간은 실행부터 최종 답변까지입니다. 이 표본으로 일반 질의나 대규모 위키의 에이전트 성능을 추정할 수 없습니다.
+
+This pilot favors exact names. It does not measure agent performance on MuSiQue or the benefit of a remote decision model. With an enabled provider, a unique local match still skips the network. The remote single-document decision can save a tool call but adds latency on a cache miss.
+
+**Reproduce.** Use the setup below with the old and new binaries. The last command makes live requests to the configured default provider, uses a shell tool and may incur charges. Use a disposable environment. The saved CSVs contain measurements only. The model alias is shortened to omit the gateway prefix.
+
+아래 재현 환경에서 이전 빌드와 새 빌드를 준비합니다. 마지막 명령은 실제 모델에 요청하고 셸 도구를 사용하므로 별도 테스트 환경에서 실행합니다. 요금이 발생할 수 있습니다.
+
+```sh
+python bench/wiki_scale.py target/dev.jsonl target/release/okctx target/tokenizer.json target/speed.csv --compare target/okctx-before
+python bench/omp_focus.py target/release/okctx target/omp.csv --live
+```
+
+### v0.4.0 release measurements · 이전 릴리스 측정값
+
 ### From query to returned text · 검색부터 본문 반환까지
 
 We replayed five fixed retrieval policies for the **same 300 MuSiQue questions** at both wiki sizes. Each policy ran once per question. We shuffled their order for each question (seed 42). All 300 attempts count toward the medians, including misses. This tests the tool layer of an agent, with no language model in the loop.
@@ -200,6 +246,6 @@ Optional CPU test after installing [both models](https://baem1n.dev/okctx/search
 
 ```sh
 python -m pip install numpy==2.5.5 tokenizers==0.22.2 onnxruntime==1.32.0
-python bench/compare_vectors.py "$HOME/.cache/okctx" > target/vectors.csv
+python bench/compare_vectors.py "$HOME/.okctx/models" > target/vectors.csv
 python bench/report.py target/vectors.csv
 ```

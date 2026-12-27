@@ -21,7 +21,7 @@ Before submitting a change, check the compact JSON contract, empty results, Wind
 The CLI itself has no Python dependency. The scripts under bench/ are developer tools. The local model comparison uses Python 3.12 with numpy 2.5.5, tokenizers 0.22.2 and onnxruntime 1.32.0. Run from the checkout after installing model files.
 
 ```sh
-uv run --no-project --python 3.12 --with numpy==2.5.5 --with tokenizers==0.22.2 --with onnxruntime==1.32.0 python bench/compare.py "$HOME/.cache/okctx" gemma qwen
+uv run --no-project --python 3.12 --with numpy==2.5.5 --with tokenizers==0.22.2 --with onnxruntime==1.32.0 python bench/compare.py "$HOME/.okctx/models" gemma qwen
 ```
 
 The 20 synthetic documents and 40 queries in cases.txt are a smoke test. Do not treat their scores as broad quality claims. decision_live.py is a separate online integration test. Run it only against an authorized test gateway with a limited budget. It can incur API charges.

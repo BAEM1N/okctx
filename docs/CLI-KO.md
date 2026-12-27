@@ -31,6 +31,10 @@ okctx agent --help
 |---|---|
 | `OKCTX_PROJECT` | `okf/`, `.okf/`, `docs/okf/` |
 | `OKCTX_GLOBAL` | `$HOME/.okf` |
-| `OKCTX_CONFIG` | `$HOME/.config/okctx/settings.json` |
-| `OKCTX_CACHE` | `$HOME/.cache/okctx` |
-| `OKCTX_MODELS` | `$HOME/.cache/okctx` |
+| `OKCTX_CONFIG` | `$HOME/.okctx/settings.json` |
+| `OKCTX_CACHE` | `$HOME/.okctx/cache` |
+| `OKCTX_MODELS` | `$HOME/.okctx/models` |
+
+환경 변수를 지정하지 않으면 새 설정이 생기기 전까지 기존 ~/.config/okctx/settings.json을 읽는다. 새 모델 디렉터리가 없고 기존 ~/.cache/okctx에 모델이 있으면 이를 계속 사용한다. okctx paths로 실제 사용 경로를 확인한다.
+
+검색 범위 안에 문서가 256개 이상이면 cache/search.sqlite3에 BM25 역색인을 저장한다. 검색 필드와 문서 순서가 바뀌면 새로 계산한다. 같은 데이터베이스에 모델별 임베딩도 저장하며 유사도는 Rust에서 정확한 내적으로 계산한다. Markdown 원본을 변경한 직후에는 --refresh를 사용한다.

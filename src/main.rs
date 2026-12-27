@@ -15,8 +15,10 @@ mod grep;
 mod harness;
 mod knowledge;
 mod native;
+mod postings;
 mod rank;
 mod setup;
+mod store;
 mod tree;
 use native::Backend;
 #[derive(Serialize, Deserialize, Clone)]
@@ -38,9 +40,7 @@ impl Settings {
         options: decision::Options,
         save: bool,
     ) -> Result<Self> {
-        let path = env::var_os("OKCTX_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config/okctx/settings.json"));
+        let path = store::read_config(home);
         let mut cfg: Self = match fs::read(&path) {
             Ok(raw) => serde_json::from_slice(&raw).with_context(|| path.display().to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self {
@@ -75,9 +75,7 @@ impl Settings {
         Ok(cfg)
     }
     fn save(&self, home: &Path) -> Result<()> {
-        let path = env::var_os("OKCTX_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config/okctx/settings.json"));
+        let path = store::config(home);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -501,7 +499,7 @@ fn main() -> Result<()> {
         .unwrap_or(home.join(".okf"));
     let cache = env::var_os("OKCTX_CACHE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".cache/okctx"));
+        .unwrap_or_else(|| home.join(".okctx/cache"));
     match cli.command {
         Cmd::Context(r) => harness::run(r, &home, local, global, &cache)?,
         Cmd::Schema => harness::schema()?,
@@ -556,10 +554,13 @@ fn main() -> Result<()> {
         Cmd::Agent { topic, lang } => println!("{}", agent::instructions(topic, lang)),
         Cmd::Hook => println!("{HOOK}"),
         Cmd::Paths => println!(
-            "project={}\nglobal={}\ncache={}",
+            "project={}\nglobal={}\ncache={}\nconfig={}\nmodels={}\ndatabase={}",
             local.display(),
             global.display(),
-            cache.display()
+            cache.display(),
+            store::read_config(&home).display(),
+            native::model_dir()?.display(),
+            cache.join("search.sqlite3").display()
         ),
         Cmd::Guide => println!("{}", include_str!("../GUIDE.md")),
         Cmd::Template {
@@ -667,7 +668,7 @@ fn main() -> Result<()> {
                     println!("[]")
                 }
             } else {
-                let results = retrieve(
+                let (results, _) = retrieve(
                     hits, &query, &cache, settings, mode, explain, limit, refresh, rrf, rerank,
                     false,
                 )?;
@@ -762,9 +763,9 @@ fn retrieve(
     rrf: bool,
     rerank: bool,
     local_fast: bool,
-) -> Result<Vec<Hit>> {
+) -> Result<(Vec<Hit>, bool)> {
     if hits.is_empty() || limit == Some(0) {
-        return Ok(vec![]);
+        return Ok((vec![], false));
     }
     let exact = mode.is_none()
         && (local_fast || settings.routing.provider != decision::Provider::Off)
@@ -795,7 +796,7 @@ fn retrieve(
         settings.mode = plan.mode;
         inferred = plan.limit;
     }
-    rank::rank(
+    let ranked = rank::rank(
         hits,
         &query,
         &cache,
@@ -806,5 +807,6 @@ fn retrieve(
         use_router || (local_fast && mode.is_none()),
         rrf,
         rerank,
-    )
+    )?;
+    Ok((ranked, use_router && inferred == decision::SINGLE_LIMIT))
 }
