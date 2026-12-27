@@ -26,6 +26,61 @@ For the data format, see the [Open Knowledge Format specification](https://githu
 
 [MuSiQue-Ans dev v1.0](https://huggingface.co/datasets/dgslibisey/MuSiQue/tree/main) · [Scripts and per-question measurements](https://github.com/BAEM1N/okctx/tree/main/bench)
 
+### Retrieval and disclosure · 검색과 근거 전달
+
+[Reproduction script](bench/methods.py) · [Paired rows](bench/methods.csv)
+
+We generated 40 one-passage Markdown notes from the two case files below. Each note's only passage consists of its title and description. Each note has a natural question and a short query. All methods search the same project scope through the Rust CLI, with decision routing off and a three-result cap. Dense retrieval represents the retrieval step of Naive RAG. It uses EmbeddingGemma 2 and exact cosine search. BM25 uses okctx's tokenizer and metadata weights. Hybrid uses the default weighted combination. There is no generation, independent RAG framework, or LLM judge.
+
+Each query first warms the vector cache. The three searches then run in seeded random order. Times cover process startup through compact search output on Windows x64. They exclude initial inference, reading pages and generation. Other local work ran concurrently. The two hybrid rows reuse one search. To compare context policies we count Qwen tokens in compact JSON containing up to three original passages, or the three ID/title pairs plus the first passage. Each note is one short passage, so list overhead can outweigh savings. Delivered counts require the target passage, even when the title alone appears in the shortlist. A miss or empty BM25 result still contributes to medians.
+
+한국어와 영어 메모 40개에 자연어 질문과 짧은 검색어를 하나씩 붙였습니다. 모든 방법이 같은 제목과 설명을 검색합니다. Naive RAG의 검색 단계는 Gemma 전수 검색으로, BM25는 okctx의 메타데이터 가중치로, 하이브리드는 기본 결합식으로 구현했습니다. 별도 프레임워크나 생성 모델을 평가하지 않았습니다.
+
+질문별로 임베딩을 미리 계산한 뒤 검색 순서를 섞었습니다. Windows에서 프로세스 시작부터 후보 출력까지 측정했고 다른 작업도 동시에 실행됐습니다. 두 하이브리드 행은 한 번의 검색을 공유합니다. 토큰은 본문 최대 3개 또는 후보 목록과 1위 본문을 담은 JSON을 Qwen 토크나이저로 계산했습니다. 제목만 전달한 경우 근거 전달 성공으로 세지 않았습니다. 빈 응답도 중앙값에 포함하므로 토큰 수는 적중 수와 함께 읽어야 합니다.
+
+```sh
+cargo build --release --locked
+# Install the Gemma runtime/model first. The tokenizer is only for counting.
+python bench/methods.py target/release/okctx /path/to/qwen/tokenizer.json methods.csv
+```
+
+#### Paired checks · 대응 비교
+
+Run `python bench/methods_report.py` with Python 3.12 to validate all 320 rows offline. The first 20 notes are Korean, followed by 20 English notes. The p95 column uses the 76th ordered observation out of 80. Other local tasks overlapped these measurements. The observed tail latency should not be treated as a service guarantee.
+
+| Method | Natural KO / EN (each 20) | Short KO / EN (each 20) | Search p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Dense | 16 / 18 | 20 / 20 | 362.10 |
+| Hybrid | 8 / 9 | 19 / 19 | 301.34 |
+| BM25 | 3 / 2 | 15 / 18 | 262.67 |
+
+Dense minus hybrid Hit@1 was +23.75 percentage points. A paired bootstrap over documents (10,000 draws, seed 42, keeping both queries per note) gives a descriptive 95% interval of +15 to +32.5 points. This measures variation within these authored notes. It does not establish performance on other projects. The two hybrid policies trade 19 missed passages for a 10.5-token reduction in the median. A second read is necessary when the first note is insufficient.
+
+`python bench/methods_report.py`로 320행의 문항 대응 관계를 검증하고 언어별 1위 적중과 검색 지연의 95백분위수를 계산합니다. 한 문서에 속한 두 질문을 묶어 1만 회 재표집했습니다. 벡터 검색과 하이브리드의 1위 적중률 차이는 23.75%p이고, 이 표본 안에서의 95% 부트스트랩 구간은 15~32.5%p입니다. 다른 프로젝트의 성능을 예측하는 구간은 아닙니다.
+
+#### Research and implementations · 관련 연구와 구현
+
+- [BEIR](https://arxiv.org/abs/2104.08663) compares retrieval across 18 datasets. We retain BM25 as a baseline and report the bilingual fixture separately from MuSiQue. These are local experiments, not BEIR scores.
+- [Adaptive-RAG](https://arxiv.org/abs/2403.14403) studies routing by question complexity. A useful next comparison is a fixed first read against a second read triggered by insufficient evidence. This run uses fixed policies and no learned router.
+- [Lost in the Middle](https://arxiv.org/abs/2307.03172) studies how evidence position affects model behavior. Sending the right passage is a retrieval metric. It does not prove that a model used it correctly.
+- [Tantivy](https://github.com/quickwit-oss/tantivy) and [sqlite-vec](https://github.com/asg017/sqlite-vec) are implementation references for Rust text indexing and SQLite vector search. Neither is linked into okctx or timed in this experiment.
+- [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) separates building context, using it and measuring its effect on agent answers. The small agent pilot below uses a separate task and cannot be inferred from retrieval scores.
+
+후속 에이전트 실험에서는 같은 모델·질문·근거와 출력 예산을 유지하고, 첫 문서만 읽는 방식과 근거가 부족할 때 두 번째 문서를 여는 방식을 비교합니다. 정답률과 근거 일치율, 도구 호출 횟수, 입력 토큰, 전체 시간을 함께 기록해야 합니다. 위 논문과 프로젝트는 설계 참고 자료입니다.
+
+### Windows working set · Windows 메모리와 검색 시간
+
+[Raw paired measurements](bench/system.csv). On Windows x64, we compared 39e30aa with the read-only shortlist path using the same 17,629-page cache snapshot and 300 questions from the incremental experiment. The new path reads document IDs and lengths from a path-ordered SQLite index and fetches path strings and metadata only for the final hits. The benchmark reused a prebuilt index. Initial index creation, including the extra index storage, is outside this measurement. Both binaries share the database, and the process order is randomized for each pair (seed 42). All 300 ordered result lists matched.
+
+| Cached BM25 | Median (ms) | p95 (ms) | Median peak working set (KiB) |
+| --- | ---: | ---: | ---: |
+| 39e30aa | 62.60 | 71.78 | 11,592 |
+| Read-only index | 59.28 | 69.36 | 10,430 |
+
+Each observation launches a fresh process with `search --mode bm25 --decision off --scope project --limit 8 --compact --cached`. Peak working set comes from Windows GetProcessMemoryInfo after process exit. It includes resident shared and mapped pages and is distinct from private heap size. The p95 is the 285th ordered observation. Timings reflect the host load of this run. The bilingual retrieval comparison above was recorded separately during development, before final index selection and partial sorting.
+
+17,629개 문서와 같은 질문 300개를 사용한 별도 실험입니다. 문서 경로 순으로 정렬된 색인에서 ID와 길이를 읽고 상위 결과에 대해서만 파일 경로와 메타데이터를 가져왔습니다. 두 버전의 순위는 300건 모두 일치했습니다. 실행별 최대 작업 집합에는 공유·매핑된 페이지가 포함됩니다. 초기 색인 생성 시간과 디스크 비용은 제외했습니다. 위 한·영 검색 기법 실험과 측정 시점이 다릅니다.
+
 ### Incremental BM25 · 증분 색인
 
 The initial incremental index (0df76db) regressed against 6464a17 on the larger wiki (192.02 vs 148.57 ms). We then replayed the same 300 questions against a copy of the 17,629-page SQLite cache. Each pair ran in randomized order (seed 42), with separate CLI processes and cached metadata. [lookup.csv](bench/lookup.csv) compares 0df76db (old) with the batched length lookup and partial sort (new). Median latency fell from 192.91 to 88.14 ms. All ordered lists matched, including 252/300 supporting-title hits at eight. The two runs had different background loads. Compare within each pair only.

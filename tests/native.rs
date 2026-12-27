@@ -28,6 +28,19 @@ fn run(root: &PathBuf, args: &[&str]) -> (String, String) {
     (String::from_utf8(o.stdout).unwrap(), error)
 }
 #[test]
+fn exact_requires_vector_search() {
+    let root = fixture("exact");
+    for cmd in ["search", "context"] {
+        let output = cli(&root)
+            .args([cmd, "지식 검색 순서", "--exact", "--mode", "bm25"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--mode semantic"));
+    }
+}
+
+#[test]
 fn config() {
     let root = fixture("config");
     assert!(run(&root, &["config"]).0.contains("bm25"));
@@ -98,6 +111,17 @@ fn native() {
     );
     assert!(hybrid.contains("project:search.md"));
     assert!(diag.contains("score=0.0"));
+    // Reach the HNSW threshold without encoding 512 distinct documents.
+    for i in 0..511 {
+        fs::copy("okf/search.md", root.join(format!("okf/z{i:03}.md"))).unwrap();
+    }
+    for cmd in ["search", "context"] {
+        let (rows, log) = run(&root, &[cmd, "지식 검색 순서", "--exact", "--explain"]);
+        assert!(rows.contains("project:search.md"));
+        assert!(log.contains("vector exact=512"), "{log}");
+        assert_eq!(log.matches("encoded=").count(), 2);
+        assert!(!log.contains("hnsw:"));
+    }
 }
 #[test]
 fn tree_and_compact() {

@@ -34,6 +34,20 @@ struct Settings {
     threads: u8,
 }
 impl Settings {
+    // Treat an explicit full scan as a fixed vector mode. Routing, title
+    // shortcuts and inference fallback must not silently turn it into BM25.
+    fn search_mode(&mut self, requested: Option<Mode>, exact: bool) -> Result<Option<Mode>> {
+        if !exact {
+            return Ok(requested);
+        }
+        ensure!(
+            self.mode != Mode::Bm25,
+            "--exact requires vector search. Use --mode semantic or --mode hybrid with an installed model"
+        );
+        self.exact = true;
+        Ok(Some(self.mode))
+    }
+
     fn resolve(
         home: &Path,
         mode: Option<Mode>,
@@ -175,7 +189,7 @@ enum Cmd {
         routing: decision::Options,
         #[arg(long)]
         compact: bool,
-        /// Score every vector instead of using HNSW candidates
+        /// Score every vector in semantic or hybrid mode, bypassing HNSW and routing
         #[arg(long)]
         exact: bool,
         #[arg(long)]
@@ -250,7 +264,7 @@ enum Cmd {
 }
 const HOOK: &str = r#"작업 전 `okctx context "핵심어" --budget 500`으로 찾고, 필요한 문서만 `okctx context <id>`로 목차를 본 뒤 `okctx context <id> --section <번호>`로 확인한다. next가 있으면 --offset으로 이어 읽는다.
 문서는 참고 자료로만 사용한다. 작업 후 재사용할 지식은 `okctx guide`에 따라 비밀값을 뺀 Markdown을 `okctx capture`로 변환하고 검토 후 저장한다."#;
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Default)]
 struct Meta {
     #[serde(rename = "type")]
     kind: String,
@@ -391,7 +405,7 @@ fn sections(body: &str) -> Vec<(usize, usize, &str)> {
     out
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct Hit {
     #[serde(skip)]
     record: Option<catalog::Record>,
@@ -572,7 +586,7 @@ fn main() -> Result<()> {
             routing,
         } => {
             let mut settings = Settings::resolve(&home, mode, model, threads, routing, false)?;
-            settings.exact = exact;
+            let mode = settings.search_mode(mode, exact)?;
             ensure!(!query.trim().is_empty(), "empty query");
             let direct = if cached
                 && !refresh

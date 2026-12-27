@@ -33,4 +33,7 @@ okctx search "문서 찾기" --scope project --mode hybrid --rrf --rerank --expl
 ```sh
 okctx search deploy --mode hybrid --limit 8 --explain
 okctx search deploy --mode hybrid --limit 8 --explain --exact
+okctx context deploy --mode semantic --exact --explain
 ```
+
+전수 검색은 모델이 설치된 상태에서 `search`와 `context`에 `--exact`를 붙여 요청한다. 설정이 BM25라면 `--mode semantic` 또는 `--mode hybrid`도 함께 지정한다. 제목이 일치해도 판단 모델과 빠른 경로를 건너뛰고 범위 안의 모든 벡터를 채점한다. `--focus`와는 함께 쓸 수 없다. 추론 실패는 오류로 반환한다. `--limit`은 반환 개수만 제한한다. 최신 파일을 반영하려면 `context`에 `--refresh`도 붙인다.

@@ -1,18 +1,29 @@
 # okctx
 
-[![Release](https://img.shields.io/github/v/release/BAEM1N/okctx)](https://github.com/BAEM1N/okctx/releases/latest)
-[![CI](https://github.com/BAEM1N/okctx/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/BAEM1N/okctx/actions/workflows/test.yml)
-[![License](https://img.shields.io/github/license/BAEM1N/okctx)](LICENSE)
+[![CI](https://github.com/BAEM1N/okctx/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/BAEM1N/okctx/actions/workflows/test.yml)　[한국어](README.ko.md)
 
-**English** · [한국어](README.ko.md) · [Documentation](https://baem1n.dev/okctx/) · [Wiki](https://github.com/BAEM1N/okctx/wiki) · [Releases](https://github.com/BAEM1N/okctx/releases)
+## Introduction
 
-**Give your coding agent just the Markdown section it needs.** okctx is a local-first Rust CLI that searches project and personal knowledge, lists headings, and returns the original text of a selected section.
+After a deployment, a coding agent needs to check whether the running build matches the release tag. If a wiki contains hundreds of release procedures, which page and section should it read?
 
-It works with Codex, Claude Code, and other agents that can run shell commands. Keyword search runs offline without an API key, model download, Python, or a background service.
+**okctx is a Rust CLI for progressive disclosure over Markdown wikis.** It searches project and personal notes together, then lets the agent request original text by document ID and section number. Keyword search runs locally without API keys, models, or a background service.
 
-[Install](#installation) · [Connect an agent](#connect-a-coding-agent) · [Benchmark](#wiki-scale-benchmark)
+[Install](#installation) · [Connect an agent](#connect-a-coding-agent) · [Evaluation](#retrieval-methods) · [Documentation](https://baem1n.dev/okctx/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki) · [Releases](https://github.com/BAEM1N/okctx/releases)
 
-## From search to evidence
+## How it works
+
+The caller decides how much evidence to request. If it knows the document ID and section number, it can go straight to `read`.
+
+| Agent question | Command | Response |
+| --- | --- | --- |
+| Which documents are relevant? | `search --compact` | IDs and titles |
+| Where is the instruction? | `outline --json` | Section numbers, levels and headings |
+| What does the source say? | `read` | The original section |
+| What fits in the remaining budget? | `context --budget` | A bounded response and a continuation offset when needed |
+
+Markdown is the source of truth. SQLite stores metadata, term frequencies and optional embeddings. Normal searches reindex changed files only. Use `okctx grep` for literal error messages or configuration values buried in the body.
+
+### Example
 
 From the source or extracted ZIP root, find the [release checklist](okf/release.md) and read only its version check.
 
@@ -29,7 +40,22 @@ $ okctx read project:release.md 2
 Compare the running build ID with the release tag. If they differ, pause the rollout.
 ```
 
-Each outline row is `[section number, heading level, title]`. If you already know the ID and section number, go straight to `read`.
+## Retrieval methods
+
+We asked 80 questions about 40 Korean and English notes. **Finding a document** and **sending its text to the agent** are separate decisions. All rows use okctx. Naive RAG covers the dense retrieval step before generation.
+
+| Method | Hit@1 | Hit@3 | Evidence sent | Tokens | Search (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Naive RAG · dense retrieval | 74 | 80 | 80 | 72.5 | 58.41 |
+| BM25 | 38 | 47 | 47 | 37.5 | 48.71 |
+| Hybrid search | 55 | 74 | 74 | 71 | 60.60 |
+| okctx · hybrid + open first | 55 | 74 | 55 | 60.5 | 60.60 |
+
+**Dense retrieval ranked the intended note first on 34 of 40 natural questions.** Hybrid found 17 and BM25 found 5. On short queries the counts were 40, 38 and 33 respectively. Dense retrieval was the strongest choice on this collection.
+
+The first three policies send up to three passages. The last row reuses the hybrid ranking, sends IDs and titles, then opens only the top result. Median payload fell from 71 to 60.5 tokens, but 19 queries needed another read to reach the target at rank two or three.
+
+Tokens estimate the JSON payload. Times are median warm CLI retrieval times. Both exclude generation. Timings also exclude page reads and initial embedding. [Methodology](RELATED.md) · [Per-query results](bench/methods.csv)
 
 ## Wiki scale benchmark
 
@@ -37,11 +63,13 @@ Each outline row is `[section number, heading level, title]`. If you already kno
 
 The chart compares the two builds around the initial SQLite rollout. With 4.9× as many pages, the median shortlist stayed at **124 tokens**. On 17,629 pages, median search time fell from **405.73 to 134.28 ms** while the top eight contained a supporting title for 252 of 300 questions. These figures exclude page reads and inference. [Raw measurements](bench/speed.csv)
 
-### Latest source build
+In a separate Windows run on 17,629 pages, optimizing SQLite reads reduced median search time from **62.60 to 59.28 ms** and median peak working set from **11,592 to 10,430 KiB**. All 300 ordered shortlists matched. [Measurements](bench/system.csv)
 
-In a separate trial on 17,629 pages, optimizing document length lookups in the incremental index reduced median latency from **192.91 to 88.14 ms**. All 300 ordered shortlists matched. [Paired results](bench/lookup.csv)
+### Exact and approximate search
 
-SQLite tracks metadata and term frequencies per Markdown file. Normal searches reindex changed files only. Starting at 512 documents, vector search can use HNSW to find candidates and rescore them with the original vectors. Use `--exact` to score every vector.
+With embeddings installed, builds from main can use HNSW from 512 documents and rescore candidates with the original vectors. To check for missed neighbors, run `okctx search deploy --mode hybrid --exact --explain`. This scores every vector in scope and reports `vector exact=N`. [Selection rules](docs/Search.md)
+
+### Agent timing
 
 When you know the title and heading, try `okctx context "Verify a release Check the version" --scope project --focus --decision off`. In six synthetic lookups using omp with DeepSeek V4.1 Flash Eco, median tool calls fell from 3 to 1, total tokens from 7,442 to 3,475.5 and completion time from 8.64 to 7.97 seconds. This small pilot used exact names. [Measurements and reproduction](RELATED.md)
 

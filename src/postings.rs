@@ -85,7 +85,12 @@ pub fn shortlist(
 ) -> Result<Vec<Hit>> {
     let terms: BTreeSet<_> = rank::tokens(query).into_iter().collect();
     ensure!(!terms.is_empty(), "no searchable terms");
-    let mut db = store::open(cache)?;
+    let mut db = rusqlite::Connection::open_with_flags(
+        cache.join("search.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.busy_timeout(std::time::Duration::from_millis(200))?;
+    db.pragma_update(None, "trusted_schema", false)?;
     // Map pages on demand. Avoid one random metadata lookup per posting.
     db.pragma_update(None, "mmap_size", 64 * 1024 * 1024)?;
     let tx = db.transaction()?;
@@ -108,16 +113,15 @@ pub fn shortlist(
         )?;
         let mut ids = HashMap::new();
         let mut lengths = tx.prepare(
-            "SELECT id,path,len FROM docs_v2 WHERE bundle=? AND meta IS NOT NULL ORDER BY path",
+            "SELECT id,len FROM docs_v2 INDEXED BY docs_path_lengths WHERE bundle=? AND meta IS NOT NULL ORDER BY path",
         )?;
         let mut rows = lengths.query([id])?;
         while let Some(row) = rows.next()? {
             let doc: i64 = row.get(0)?;
-            let path: String = row.get(1)?;
-            let len = usize::try_from(row.get::<_, i64>(2)?)?;
+            let len = usize::try_from(row.get::<_, i64>(1)?)?;
             total += len;
             ids.insert(doc, docs.len());
-            docs.push((prefix, doc, path, len, 0f32));
+            docs.push((prefix, doc, len, 0f32));
         }
         bundles.push((id, ids));
     }
@@ -140,25 +144,25 @@ pub fn shortlist(
         }
         let df = matches.len() as f32;
         for &(i, f) in &matches {
-            docs[i].4 += rank::weight(n, df, avg, docs[i].3, f);
+            docs[i].3 += rank::weight(n, df, avg, docs[i].2, f);
         }
     }
     // Break ties by original project/global and path order.
-    let mut ranked: Vec<_> = (0..docs.len()).filter(|&i| docs[i].4 > 0.).collect();
-    let compare = |&a: &usize, &b: &usize| docs[b].4.total_cmp(&docs[a].4).then(a.cmp(&b));
+    let mut ranked: Vec<_> = (0..docs.len()).filter(|&i| docs[i].3 > 0.).collect();
+    let compare = |&a: &usize, &b: &usize| docs[b].3.total_cmp(&docs[a].3).then(a.cmp(&b));
     if ranked.len() > limit {
         ranked.select_nth_unstable_by(limit, compare);
         ranked.truncate(limit);
     }
     ranked.sort_unstable_by(compare);
-    let mut get = tx.prepare("SELECT meta FROM docs_v2 WHERE id=?")?;
+    let mut get = tx.prepare("SELECT path,meta FROM docs_v2 WHERE id=?")?;
     let mut out = vec![];
     if explain {
         eprintln!("sqlite bm25: shortlist")
     }
     for i in ranked {
-        let (prefix, doc, path, _, score) = &docs[i];
-        let raw: String = get.query_row([doc], |r| r.get(0))?;
+        let (prefix, doc, _, score) = &docs[i];
+        let (path, raw): (String, String) = get.query_row([doc], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let id = format!("{prefix}:{path}");
         if explain {
             eprintln!("{id} bm25={score:.3} cosine=0.0000 score={score:.3}")

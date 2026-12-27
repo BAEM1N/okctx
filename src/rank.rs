@@ -81,7 +81,7 @@ pub(super) fn scan(hits: &[Hit], terms: &BTreeSet<String>) -> Vec<f32> {
 }
 
 pub fn rank(
-    hits: Vec<Hit>,
+    mut hits: Vec<Hit>,
     query: &str,
     cache: &Path,
     settings: &Settings,
@@ -120,19 +120,8 @@ pub fn rank(
             Err(e) => return Err(e),
         }
     };
-    if mode == Mode::Semantic && !rerank {
-        let mut items: Vec<_> = hits.into_iter().zip(sims).collect();
-        items.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for (hit, sim) in items.into_iter().filter(|(_, s)| *s > 0.).take(limit) {
-            if explain {
-                eprintln!("{} cosine={sim:.4}", hit.id);
-            }
-            result.push(hit);
-        }
-        return Ok(result);
-    }
     let mut ranked = vec![];
-    for ((hit, sim), bm) in hits.into_iter().zip(sims).zip(scores) {
+    for (index, (sim, bm)) in sims.into_iter().zip(scores).enumerate() {
         let bm = if mode == Mode::Semantic { 0. } else { bm };
         let score = match mode {
             Mode::Bm25 => bm,
@@ -140,7 +129,7 @@ pub fn rank(
             Mode::Hybrid => 0.25 * bm / (bm + 3.) + sim.max(0.),
         };
         if score > 0. {
-            ranked.push((score, bm, sim, hit));
+            ranked.push((score, bm, sim, index));
         }
     }
     if mode == Mode::Hybrid && rrf {
@@ -156,12 +145,12 @@ pub fn rank(
             }
         }
     }
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    top_scores(&mut ranked, if rerank { limit.max(32) } else { limit });
     if rerank {
         let phrase = query.trim().to_lowercase();
         let count = ranked.len().min(32);
         ranked[..count].sort_by_cached_key(|row| {
-            let m = &row.3.meta;
+            let m = &hits[row.3].meta;
             let title = m.title.to_lowercase();
             let exact = title == phrase || m.tags.iter().any(|t| t.to_lowercase() == phrase);
             let coverage = tokens(&title)
@@ -172,17 +161,45 @@ pub fn rank(
             std::cmp::Reverse((exact, title.contains(&phrase), coverage))
         });
     }
-    for (score, bm, sim, hit) in ranked.into_iter().take(limit) {
-        if explain {
+    for (score, bm, sim, index) in ranked.into_iter().take(limit) {
+        let hit = std::mem::take(&mut hits[index]);
+        if explain && mode == Mode::Semantic && !rerank {
+            eprintln!("{} cosine={sim:.4}", hit.id);
+        } else if explain {
             eprintln!("{} bm25={bm:.3} cosine={sim:.3} score={score:.3}", hit.id);
         }
         result.push(hit);
     }
     Ok(result)
 }
+
+// Partition compact scores, preserving the full stable sort's tie order.
+type Scored = (f32, f32, f32, usize);
+fn top_scores(rows: &mut Vec<Scored>, keep: usize) {
+    let compare = |a: &Scored, b: &Scored| b.0.total_cmp(&a.0).then(a.3.cmp(&b.3));
+    if rows.len() > keep {
+        rows.select_nth_unstable_by(keep, compare);
+        rows.truncate(keep);
+    }
+    rows.sort_unstable_by(compare);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_ranking_preserves_ties() {
+        let data: Vec<Scored> = (0..4096)
+            .map(|i| (((i * 79) % 109) as f32, 0., 0., i))
+            .collect();
+        let mut expected = data.clone();
+        expected.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for k in [0, 1, 8, 32, 64, 4096, 5000] {
+            let mut rows = data.clone();
+            top_scores(&mut rows, k);
+            assert_eq!(rows, expected[..k.min(data.len())]);
+        }
+    }
     #[test]
     fn korean() {
         assert!(tokens("서버배포를").contains(&"배포".to_owned()));

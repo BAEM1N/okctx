@@ -1,18 +1,29 @@
 # okctx
 
-[![Release](https://img.shields.io/github/v/release/BAEM1N/okctx)](https://github.com/BAEM1N/okctx/releases/latest)
-[![CI](https://github.com/BAEM1N/okctx/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/BAEM1N/okctx/actions/workflows/test.yml)
-[![License](https://img.shields.io/github/license/BAEM1N/okctx)](LICENSE)
+[![CI](https://github.com/BAEM1N/okctx/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/BAEM1N/okctx/actions/workflows/test.yml)　[English](README.md)
 
-[English](README.md) · **한국어** · [공식 문서](https://baem1n.dev/okctx/ko/) · [Wiki](https://github.com/BAEM1N/okctx/wiki/Home-KO) · [릴리스](https://github.com/BAEM1N/okctx/releases)
+## 소개
 
-**위키에서 필요한 절만 코딩 에이전트에 전달하세요.** okctx는 프로젝트와 개인 위키를 로컬에서 검색하는 Rust CLI입니다. 에이전트가 문서를 고르면 목차를 확인하고 필요한 절만 읽을 수 있습니다.
+배포가 끝난 뒤 에이전트가 확인해야 할 것은 실행 중인 빌드와 릴리스 태그가 일치하는지입니다. 위키에 릴리스 절차가 수백 개라면, 어느 문서의 어느 절을 읽어야 할까요?
 
-Codex, Claude Code 등 셸 명령을 실행할 수 있는 에이전트와 함께 사용할 수 있습니다. 기본 키워드 검색은 오프라인에서 동작하며 API 키, 모델 다운로드, Python, 상주 서버가 필요 없습니다.
+**okctx는 Markdown 위키에서 필요한 근거를 단계적으로 찾아 읽는 Rust CLI입니다.** 프로젝트와 개인 위키를 함께 검색하고, 에이전트가 문서 ID와 절 번호로 원문을 요청할 수 있습니다. 기본 키워드 검색은 API 키, 모델, 상주 서버 없이 로컬에서 실행됩니다.
 
-[설치](#설치) · [에이전트 연결](#코딩-에이전트-연결) · [벤치마크](#위키-크기별-비교)
+[설치](#설치) · [에이전트 연결](#코딩-에이전트-연결) · [평가 결과](#검색-기법-비교) · [공식 문서](https://baem1n.dev/okctx/ko/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki/Home-KO) · [릴리스](https://github.com/BAEM1N/okctx/releases)
 
-## 검색부터 근거 확인까지
+## 작동 방식
+
+에이전트는 질문에 필요한 정보가 어디까지인지 판단하고 다음 단계로 넘어갑니다. 문서 ID와 절 번호를 알고 있으면 곧바로 `read`를 실행할 수 있습니다.
+
+| 에이전트의 질문 | 명령 | 반환 내용 |
+| --- | --- | --- |
+| 어떤 문서가 관련 있나? | `search --compact` | 문서 ID와 제목 |
+| 어느 절을 읽어야 하나? | `outline --json` | 절 번호, 제목 깊이, 제목 |
+| 실제 지침은 무엇인가? | `read` | 선택한 절의 원문 |
+| 응답이 예산을 넘으면? | `context --budget` | 예산 내의 응답과 필요한 경우 다음 위치 |
+
+Markdown이 원본입니다. SQLite에는 메타데이터와 단어 빈도, 선택적으로 임베딩을 저장합니다. 일반 검색은 변경된 문서만 다시 색인합니다. 제목과 설명에 없는 오류 메시지나 설정값은 `okctx grep`으로 본문에서 찾습니다.
+
+### 예시
 
 소스 루트나 Windows ZIP을 푼 폴더에서 [지식 검색 순서](okf/search.md)를 찾아 ‘후보 선택’ 절만 읽어 봅니다.
 
@@ -29,7 +40,22 @@ $ okctx read project:search.md 2
 작업 대상과 동작을 나타내는 짧은 키워드를 검색한다. 결과가 없으면 단어를 줄인다.
 ```
 
-목차의 각 행은 `[절 번호, 제목 깊이, 제목]` 순서입니다. 문서 ID와 절 번호를 이미 안다면 바로 `read`를 실행하세요.
+## 검색 기법 비교
+
+한국어와 영어 메모 40개에 질문 80개를 던졌습니다. **어떤 문서를 찾았는지**와 **어떤 본문을 에이전트에게 보냈는지**를 구분했습니다. 네 행 모두 okctx로 실행했으며, Naive RAG는 답변 생성 전의 벡터 검색 단계만 측정했습니다.
+
+| 방식 | 1위 적중 | 상위 3개 적중 | 근거 전달 | 응답 토큰 | 검색 시간(ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Naive RAG · 벡터 검색 | 74 | 80 | 80 | 72.5 | 58.41 |
+| BM25 | 38 | 47 | 47 | 37.5 | 48.71 |
+| 하이브리드 검색 | 55 | 74 | 74 | 71 | 60.60 |
+| okctx · 하이브리드 후 1개 열기 | 55 | 74 | 55 | 60.5 | 60.60 |
+
+**자연어 질문에서는 벡터 검색이 40건 중 34건을 1위로 찾았습니다.** 하이브리드는 17건, BM25는 5건이었습니다. 짧은 검색어에서는 각각 40건, 38건, 33건이었습니다. 이 실험에서는 벡터 검색으로 시작하는 편이 유리했습니다.
+
+앞의 세 방식은 본문을 최대 3개 전달합니다. 마지막 행은 동일한 하이브리드 검색 결과에서 ID와 제목 목록을 보내고 1위 본문만 엽니다. 토큰 중앙값은 71개에서 60.5개로 줄었지만, 정답 문서가 2~3위인 19건은 본문을 더 열어야 했습니다.
+
+토큰은 전달할 JSON의 추정치이고 시간은 캐시가 준비된 CLI 검색의 중앙값입니다. 본문 읽기, 최초 임베딩과 답변 생성은 제외했습니다. [측정 조건](RELATED.md) · [문항별 결과](bench/methods.csv)
 
 ## 위키 크기별 비교
 
@@ -37,11 +63,13 @@ $ okctx read project:search.md 2
 
 차트는 SQLite 역색인을 처음 도입한 두 빌드의 비교입니다. 문서가 4.9배로 늘어도 후보 목록의 중앙값은 **124토큰**이었습니다. 17,629쪽에서 검색 시간은 **405.73ms → 134.28ms**로 줄었고, 300문항 중 252개에서 상위 8개에 근거 문서가 포함됐습니다. 본문 읽기와 모델 추론은 제외했습니다. [측정 데이터](bench/speed.csv)
 
-### 최신 소스 빌드
+별도 Windows 실험에서 SQLite 읽기 경로를 최적화한 뒤 17,629개 문서의 검색 중앙값은 **62.60 → 59.28ms**, 프로세스별 최대 작업 집합의 중앙값은 **11,592 → 10,430KiB**였습니다. 300문항의 후보 순서는 모두 같았습니다. [측정 데이터](bench/system.csv)
 
-이후 증분 색인 버전에서 문서 길이 조회를 최적화했습니다. 17,629개 문서로 다시 비교한 결과, 검색 중앙값은 **192.91ms → 88.14ms**였고 300문항 모두 후보와 순서가 같았습니다. 위 차트와 별도 실험입니다. [문항별 결과](bench/lookup.csv)
+### 전수 검색과 근사 검색
 
-Markdown의 메타데이터와 단어 빈도를 SQLite에 저장합니다. 일반 검색은 변경된 문서만 다시 색인합니다. 문서 512개부터 벡터 검색은 HNSW로 후보를 좁힌 뒤 원래 벡터로 다시 순위를 매깁니다. 전체 벡터와 비교하려면 `--exact`를 사용하세요.
+임베딩을 설치한 최신 소스 빌드에서는 문서 512개부터 HNSW로 후보를 좁히고 원본 벡터로 다시 채점할 수 있습니다. 누락 여부를 확인할 때는 `okctx search 배포 --mode hybrid --exact --explain`을 실행하세요. 모든 벡터를 비교하고 `vector exact=N`으로 비교 건수를 표시합니다. [검색 기준](docs/Search-KO.md)
+
+### 에이전트 실행 시간
 
 문서명과 절 제목을 알고 있으면 `okctx context "지식 검색 순서 후보 선택" --scope project --focus --decision off`로 해당 절을 바로 읽습니다. omp와 DeepSeek V4.1 Flash Eco로 합성 질문 6개를 실행했을 때 도구 호출 중앙값은 3회에서 1회, 전체 토큰은 7,442개에서 3,475.5개, 완료 시간은 8.64초에서 7.97초로 줄었습니다. 제목과 절이 명확한 소규모 실험입니다. [측정 조건과 실험 코드](RELATED.md)
 

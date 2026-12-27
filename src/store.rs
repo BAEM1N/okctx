@@ -13,7 +13,7 @@ pub fn open(cache: &Path) -> Result<Connection> {
             mtime INTEGER NOT NULL,size INTEGER NOT NULL,meta TEXT,len INTEGER NOT NULL,UNIQUE(bundle,path));
         CREATE TABLE IF NOT EXISTS terms_v2(bundle INTEGER NOT NULL,term TEXT NOT NULL,doc INTEGER NOT NULL REFERENCES docs_v2(id) ON DELETE CASCADE,
             tf REAL NOT NULL,PRIMARY KEY(bundle,term,doc)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS docs_lengths ON docs_v2(bundle,len) WHERE meta IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS docs_path_lengths ON docs_v2(bundle,path,len) WHERE meta IS NOT NULL;
         CREATE INDEX IF NOT EXISTS terms_by_doc ON terms_v2(doc);
         CREATE TABLE IF NOT EXISTS graphs_v1(slot INTEGER PRIMARY KEY, digest BLOB NOT NULL, members BLOB NOT NULL, graph BLOB NOT NULL, checksum BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS vectors_v1(model TEXT, slot TEXT, digest BLOB NOT NULL, vector BLOB NOT NULL,

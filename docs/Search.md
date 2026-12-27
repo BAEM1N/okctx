@@ -33,4 +33,7 @@ Building the graph costs time on the first run. Subsequent queries replace chang
 ```sh
 okctx search deploy --mode hybrid --limit 8 --explain
 okctx search deploy --mode hybrid --limit 8 --explain --exact
+okctx context deploy --mode semantic --exact --explain
 ```
+
+With a model installed, pass `--exact` to `search` or `context`. If the default is BM25, also specify `--mode semantic` or `--mode hybrid`. This bypasses decision routing and title shortcuts, scores all vectors in scope and reports inference failures. It is incompatible with `--focus`. The result limit only caps output. Add `--refresh` to `context` to include the latest edits.

@@ -201,12 +201,15 @@ fn read_vector(
     let mut stmt = db
         .prepare_cached("SELECT vector FROM vectors_v1 WHERE model=? AND slot=? AND digest=?")
         .ok()?;
-    let buf = stmt
-        .query_row(
-            rusqlite::params![model.name(), slot, key.as_bytes().as_slice()],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
+    // Decode directly from SQLite's borrowed BLOB while its row is alive.
+    let mut rows = stmt
+        .query(rusqlite::params![
+            model.name(),
+            slot,
+            key.as_bytes().as_slice()
+        ])
         .ok()?;
+    let buf = rows.next().ok()??.get_ref(0).ok()?.as_blob().ok()?;
     if buf.len() != 4 * model.width() {
         return None;
     }

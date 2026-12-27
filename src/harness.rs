@@ -21,7 +21,7 @@ pub struct Request {
     /// Resolve a unique title and heading locally, or follow a confident single-document decision
     #[arg(long, conflicts_with_all=["section","summary"])]
     focus: bool,
-    /// Score all vectors and bypass HNSW
+    /// Score every vector in semantic or hybrid mode, bypassing HNSW and routing
     #[arg(long)]
     exact: bool,
     /// Read a numbered section of a scoped document
@@ -259,6 +259,15 @@ pub fn run(
     let q = r.query.trim();
     ensure!(!q.is_empty(), "empty query");
     let scoped = q.starts_with("project:") || q.starts_with("global:");
+    if r.exact {
+        ensure!(
+            matches!(r.via, Via::Auto | Via::Search)
+                && (!scoped || r.via == Via::Search)
+                && !r.focus,
+            "--exact requires a search query without --focus"
+        );
+        r.via = Via::Search;
+    }
     let under = r.under.as_deref().map(tree::branch).transpose()?;
     if scoped && matches!(r.via, Via::Auto | Via::Tree) {
         ensure!(
@@ -365,7 +374,7 @@ pub fn run(
             std::mem::take(&mut r.routing),
             false,
         )?;
-        settings.exact = r.exact;
+        r.mode = settings.search_mode(r.mode, r.exact)?;
         if !r.focus
             && !r.rerank
             && !r.refresh

@@ -48,7 +48,7 @@ try {
     New-Item -ItemType Directory "$stage/okctx-runtime","$stage/okf" -Force | Out-Null
     Copy-Item "$runtime/onnxruntime.dll","$runtime/LICENSE","$runtime/ThirdPartyNotices.txt" "$stage/okctx-runtime"
     New-Item -ItemType Directory "$stage/bench" | Out-Null
-    Copy-Item 'bench/wiki.svg','bench/wiki-ko.svg','bench/speed.csv','bench/lookup.csv' "$stage/bench"
+    Copy-Item 'bench/wiki.svg','bench/wiki-ko.svg','bench/speed.csv','bench/lookup.csv','bench/methods.csv','bench/system.csv','bench/methods.py','bench/methods_report.py','bench/cases.txt','bench/cases.en.txt' "$stage/bench"
     # Include the reader guides linked from the two READMEs, independent of the compiled agent instructions.
     New-Item -ItemType Directory -Path "$stage/docs" | Out-Null
     foreach ($page in 'index','Start','Agents','Context','Capture','Search','Decision','Evidence','CLI','Audit') {
