@@ -15,6 +15,25 @@ okctx는 검색 순위와 읽을 분량을 따로 제어합니다. 문서가 확
 
 [설치](#설치) · [공식 문서](https://baem1n.dev/okctx/ko/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki/Home-KO) · [릴리스](https://github.com/BAEM1N/okctx/releases)
 
+## 사용할 기능 선택
+
+`okctx setup`에서 변경할 번호를 쉼표로 구분해 입력하고 Enter로 확정합니다. 예를 들어 처음에 `3,4`를 선택하면 모델 없이 작업 인수인계와 지식 점검을 사용합니다. 기존 설정에서 번호를 다시 입력하면 해당 항목이 꺼집니다.
+
+| 번호 | 선택 기능 | 동작 |
+|---|---|---|
+| 1 | 로컬 임베딩 | Gemma, Qwen 또는 둘 다 선택 |
+| 2 | 원격 Decision | 검색어를 설정한 게이트웨이로 전달 |
+| 3 | 인수인계 | 에이전트 지침에 시작 시 이어받기 추가 |
+| 4 | 문서 점검 | 종료 전 변경된 출처, 끊긴 참조, 중복 확인 |
+
+```sh
+okctx setup --yes --embedding off --decision off --handoff on --review on
+okctx init
+okctx agent hook --lang ko
+```
+
+`init`은 가져올 문서를 미리 보여 줍니다. 검토한 파일만 `okctx init --from README.md --write`로 가져오세요. 생성된 두 줄의 지침은 AGENTS.md 또는 CLAUDE.md에 붙입니다. 선택을 변경하면 지침을 다시 생성하세요. [작업 시작과 종료](docs/Agents-KO.md)
+
 ## 작동 방식
 
 Markdown이 원본입니다. SQLite에는 문서 메타데이터와 단어 빈도, 선택적으로 임베딩을 저장합니다. 일반 검색은 변경된 문서만 다시 색인합니다.
@@ -69,6 +88,18 @@ $ okctx context "배포한 서비스가 제대로 동작하나요?" --scope proj
 반복 검색은 `okctx context - --stream --mode semantic --scope project --decision off`에 JSON 문자열을 한 줄씩 보냅니다. M1에서 매번 실행할 때의 중앙값은 775ms, 세션을 재사용한 후속 질의는 145ms였습니다. 첫 요청은 749ms였습니다. 연결된 근거는 `--evidence all --follow-links 1`로 읽습니다. `--mode cascade`는 기본 검색 개수에서 BM25 후보 최대 32개만 임베딩합니다.
 
 ## 평가
+
+### Rust 개발 작업 이어받기
+
+okctx 소스의 일부를 가린 뒤 omp와 DeepSeek V4.1 Flash Eco로 수정안을 고르게 했습니다. 후보마다 Rust 회귀 테스트를 컴파일해 실행했습니다. 단계적 읽기는 인수인계에서 연결된 규칙 문서를 찾아 해당 절만 전달했습니다.
+
+| 전달한 맥락 | 테스트 통과 | 모델 총 토큰 | 조회 시간 중앙값 | 조회 + 생성 중앙값 |
+|---|---:|---:|---:|---:|
+| 코드만 | 3/4 | 4,834 | 0.01ms 미만 | 7.06초 |
+| 전체 문서 | 4/4 | 19,719 | 6.59ms | 5.92초 |
+| 인수인계 → 관련 절 | 4/4 | 4,487 | 188.94ms | 4.37초 |
+
+단계적 읽기는 CLI를 네 번 호출해 로컬 조회가 길어졌고, 전체 문서 전달 대비 모델 총 토큰은 77.2% 줄었습니다. 탐색 절차를 고정한 네 과제의 예비 실험입니다. [실험 방법](bench/QA.md) · [측정 12건](bench/dev-tasks.csv)
 
 ### 한국어 위키백과 검색
 

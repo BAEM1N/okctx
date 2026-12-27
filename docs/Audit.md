@@ -22,3 +22,7 @@ Review stale notes against the original source. Age uses the latest recorded cha
 3. Run `okctx tree project: --refresh`. A cached index can be reused for up to 60 seconds.
 4. Try `okctx grep "build ID" --scope project --explain`. A body match can exist even when metadata search misses.
 5. For runtime failures use `--mode bm25` and verify the runtime beside the executable before enabling embeddings again.
+
+## Input changes
+
+The inputs field compares tracked project files with the saved digest. Results are unchanged, changed or unavailable. needs_review also flags age, missing links and direct references to a flagged concept. See review_links for these dependencies. verification_recorded only reports a reviewer and date on file. Use `okctx session finish` for a bounded project review queue. It never edits notes.

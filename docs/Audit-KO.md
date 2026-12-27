@@ -22,3 +22,7 @@ ID 필터는 출력만 줄인다. 역링크 계산에는 프로젝트 번들 전
 3. `okctx tree project: --refresh`로 색인을 갱신한다. 캐시된 색인은 최대 60초 동안 재사용될 수 있다.
 4. `okctx grep "키워드" --scope project --explain`으로 본문도 찾는다. 메타데이터에 없어도 본문에는 있을 수 있다.
 5. 런타임 문제라면 `--mode bm25`로 검색하고 실행 파일 옆 런타임을 확인한 뒤 임베딩을 다시 켠다.
+
+## 입력 변경
+
+inputs는 추적한 프로젝트 파일과 저장된 해시를 대조해 unchanged, changed, unavailable로 표시한다. needs_review는 날짜, 누락된 링크, 검토 대상 문서를 직접 참조하는 경우도 포함한다. review_links에서 관련 문서를 확인한다. verification_recorded는 검토자와 날짜가 기록됐다는 뜻이다. `okctx session finish`는 출력 예산 안에서 검토 대상을 보여 주며 문서를 수정하지 않는다.

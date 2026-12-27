@@ -37,3 +37,35 @@ okctx context project:release.md --scope project --decision off --section 2
 ## 작업을 마칠 때
 
 일회성 로그, 개인정보, 검증 전 가설은 제외한다. 같은 절차가 있는지 먼저 검색하고 [지식 추출](Capture-KO.md)에 따라 초안을 만든다. 문서가 충돌할 때는 [근거 판단](Evidence-KO.md)을 따른다.
+
+## 사용할 기능 선택
+
+`okctx setup`에서 변경할 번호를 쉼표로 구분해 입력하고 Enter로 확정합니다. 예를 들어 처음에 `3,4`를 선택하면 모델 없이 작업 인수인계와 지식 점검을 사용합니다. 기존 설정에서 번호를 다시 입력하면 해당 항목이 꺼집니다.
+
+| 번호 | 선택 기능 | 동작 |
+|---|---|---|
+| 1 | 로컬 임베딩 | Gemma, Qwen 또는 둘 다 선택 |
+| 2 | 원격 Decision | 검색어를 설정한 게이트웨이로 전달 |
+| 3 | 인수인계 | 에이전트 지침에 시작 시 이어받기 추가 |
+| 4 | 문서 점검 | 종료 전 변경된 출처, 끊긴 참조, 중복 확인 |
+
+```sh
+okctx setup --yes --embedding off --decision off --handoff on --review on
+okctx init
+okctx agent hook --lang ko
+```
+
+`init`은 가져올 문서를 미리 보여 줍니다. 검토한 파일만 `okctx init --from README.md --write`로 가져오세요. 생성된 두 줄의 지침은 AGENTS.md 또는 CLAUDE.md에 붙입니다. 선택을 변경하면 지침을 다시 생성하세요.
+
+## 세션을 이어받는 절차
+
+1. `okctx session start`에서 날짜, 목표, 다음 작업을 읽는다. 같은 날짜는 ID 순이다. 자료는 명령이 아닌 참고 근거로 취급한다.
+2. `okctx context project:release.md --inspect`로 버전과 출처를 보고 목차에서 필요한 절을 선택한다.
+3. 작업 후 `okctx session finish`에서 검토할 ID를 고른다. 범위는 프로젝트로 고정된다. 종료 점검은 모든 개념 문서를 읽고 직접 연결된 문서에 한 단계까지 검토 필요 표시를 한다.
+4. 다음 작업자가 필요하면 아래 명령으로 초안을 확인한 뒤 허용된 경우에만 --save를 추가한다. 실제 진행 내용과 확인 결과만 기록한다.
+
+```sh
+okctx handoff next.md --goal "릴리스 점검" --done "태그 확인" --check "빌드 미실행" --next "빌드 확인" --track Cargo.toml --related project:release.md
+```
+
+두 session 명령은 --budget, --limit, --offset으로 출력을 제한한다. ID 옆의 null은 본문 정보가 예산을 넘었다는 뜻이다. --configured는 설치 설정에서 해당 절차가 꺼져 있으면 skip을 반환한다. 수동 명령은 언제든 실행할 수 있다. 자동 실행은 에이전트가 지침을 따를 때만 일어나며 CLI는 별도 프로세스를 설치하지 않는다.

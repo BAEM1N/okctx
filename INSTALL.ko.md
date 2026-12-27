@@ -141,3 +141,24 @@ Jev는 `/v1/systemone`, OpenAI·Gemini·custom은 `/v1/decisions` 형식을 사�
 | 설치 스크립트 또는 런타임을 찾지 못함 | 실행 파일 옆에 install-models 스크립트와 okctx-runtime 폴더가 있는지 확인하세요. |
 | 판단 결과가 fallback | 자격 정보, 모델 별칭, 게이트웨이 접근 권한과 시간 제한을 확인하세요. 로그를 공유하기 전 민감한 내용을 제거하세요. |
 | 본문이 길어짐 | `outline --json`에서 절 번호를 먼저 고르고 `read`에 해당 번호를 전달하세요. |
+
+## 사용할 기능 선택
+
+`okctx setup`에서 변경할 번호를 쉼표로 구분해 입력하고 Enter로 확정합니다. 예를 들어 처음에 `3,4`를 선택하면 모델 없이 작업 인수인계와 지식 점검을 사용합니다. 기존 설정에서 번호를 다시 입력하면 해당 항목이 꺼집니다.
+
+| 번호 | 선택 기능 | 동작 |
+|---|---|---|
+| 1 | 로컬 임베딩 | Gemma, Qwen 또는 둘 다 선택 |
+| 2 | 원격 Decision | 검색어를 설정한 게이트웨이로 전달 |
+| 3 | 인수인계 | 에이전트 지침에 시작 시 이어받기 추가 |
+| 4 | 문서 점검 | 종료 전 변경된 출처, 끊긴 참조, 중복 확인 |
+
+```sh
+okctx setup --yes --embedding off --decision off --handoff on --review on
+okctx init
+okctx agent hook --lang ko
+```
+
+`init`은 가져올 문서를 미리 보여 줍니다. 검토한 파일만 `okctx init --from README.md --write`로 가져오세요. 생성된 두 줄의 지침은 AGENTS.md 또는 CLAUDE.md에 붙입니다. 선택을 변경하면 지침을 다시 생성하세요. [작업 시작과 종료](docs/Agents-KO.md)
+
+Windows 설치 스크립트에서는 `-Handoff on -Review on`을 사용합니다.

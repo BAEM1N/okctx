@@ -5,6 +5,8 @@ param(
     [ValidateSet('off','gemma','qwen','both')][string]$Embedding,
     [ValidateSet('off','jev','gemini','openai','custom')][string]$Decision,
     [string]$DecisionModel,
+    [ValidateSet('off','on')][string]$Handoff,
+    [ValidateSet('off','on')][string]$Review,
     [ValidateRange(1,16)][int]$Threads,
     [switch]$Yes
 )
@@ -18,6 +20,8 @@ if ((Resolve-Path $Destination).Path -ne (Resolve-Path $PSScriptRoot).Path) {
 }
 $opts=@('setup')
 if ($Yes) { $opts+='--yes' }
+if ($Handoff) { $opts+=@('--handoff',$Handoff) }
+if ($Review) { $opts+=@('--review',$Review) }
 if ($Embedding) { $opts+=@('--embedding',$Embedding) }
 if ($Decision) { $opts+=@('--decision',$Decision) }
 if ($DecisionModel) { $opts+=@('--decision-model',$DecisionModel) }

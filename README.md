@@ -15,6 +15,25 @@ okctx separates ranking from reading. An agent can open a known section directly
 
 [Install](#installation) · [Documentation](https://baem1n.dev/okctx/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki) · [Releases](https://github.com/BAEM1N/okctx/releases)
 
+## Choose features
+
+Run `okctx setup`. Type numbers separated by commas to toggle checkboxes, then press Enter to accept. On a fresh install, choose `3,4` for a model-free handoff and review workflow.
+
+| Number | Option | Effect |
+|---|---|---|
+| 1 | Local embeddings | Choose Gemma, Qwen or both |
+| 2 | Remote Decision | Send queries to the configured gateway |
+| 3 | Handoff | Add session resumption to agent instructions |
+| 4 | Review | Check changed inputs, missing links and duplicates before closing |
+
+```sh
+okctx setup --yes --embedding off --decision off --handoff on --review on
+okctx init
+okctx agent hook
+```
+
+Preview imports with `init`. Import a reviewed file with `okctx init --from README.md --write`. Copy the two hook lines into AGENTS.md or CLAUDE.md. Regenerate them after changing your choices. [Session workflow](docs/Agents.md)
+
 ## How it works
 
 Markdown is the source of truth. SQLite stores metadata, term frequencies and optional embeddings. Normal searches reindex changed files only.
@@ -69,6 +88,18 @@ $ okctx context "Is the deployed service healthy?" --scope project --mode adapti
 For repeated queries, use `okctx context - --stream --mode semantic --scope project --decision off`. Send one JSON string per line. On an M1, median time went from 775 ms per new process to 145 ms for subsequent queries. The first streaming call still took 749 ms. For linked sources, try `--evidence all --follow-links 1`. Use `--mode cascade` to embed a BM25 shortlist of up to 32 pages at the usual limits.
 
 ## Evaluation
+
+### Resuming Rust maintenance work
+
+We asked omp with DeepSeek V4.1 Flash Eco to select a repair for four masked Rust fragments from okctx. Each patch had a compiled regression test. The staged workflow followed a handoff to a linked contract section.
+
+| Context | Tests passed | Total model tokens | Median context lookup | Median lookup + generation |
+|---|---:|---:|---:|---:|
+| Code only | 3/4 | 4,834 | <0.01 ms | 7.06 s |
+| All notes | 4/4 | 19,719 | 6.59 ms | 5.92 s |
+| Handoff → section | 4/4 | 4,487 | 188.94 ms | 4.37 s |
+
+The four CLI calls added local latency. They used 77.2% fewer model tokens overall than sending the complete notes. This is a controlled patch-selection pilot with scripted navigation. [Method](bench/QA.md) · [12 observations](bench/dev-tasks.csv)
 
 ### Korean Wikipedia retrieval
 

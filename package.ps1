@@ -49,7 +49,7 @@ try {
     Copy-Item "$runtime/onnxruntime.dll","$runtime/LICENSE","$runtime/ThirdPartyNotices.txt" "$stage/okctx-runtime"
     New-Item -ItemType Directory "$stage/bench" | Out-Null
     New-Item -ItemType Directory "$stage/bench/qa" | Out-Null
-    Copy-Item 'bench/QA.md' "$stage/bench"
+    Copy-Item 'bench/dev-tasks.csv','bench/dev_tasks.py','bench/QA.md' "$stage/bench"
     foreach ($script in 'answer','fixture','judge','links','pack','report','route','run','startup') {
         Copy-Item "bench/qa_$script.py" "$stage/bench"
     }

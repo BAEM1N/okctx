@@ -65,3 +65,7 @@ okctx context "배포가 정상인지 확인" --mode adaptive --scope project --
 ## 관련 근거 읽기
 
 `okctx context "배포" --scope project --mode bm25 --evidence all --follow-links 1 --limit 5 --budget 4096`로 첫 후보의 상대 Markdown 링크를 1~2단계까지 너비 우선으로 탐색한다. --under와 범위를 지키며 순환, 누락된 파일, 외부 URL은 건너뛴다. 남은 자리는 검색 순위대로 채운다. 링크가 기존 후보를 밀어낼 수 있으므로 인용 전 원문을 확인한다.
+
+## 단계별 공개
+
+`okctx context project:`로 지도를 열고 질문과 --summary로 설명을 조회한다. 문서 ID는 목차, --inspect는 개정 해시·검토 기록·출처 상태·연결 문서를 반환한다. --section N으로 근거를 읽고 꼭 필요한 경우에만 --full로 메타데이터를 제외한 전체 본문을 읽는다. next는 본문의 유니코드 문자 오프셋이다. 폴더에 --handoffs를 붙이면 인수인계만 조회한다. 모두 같은 출력 예산을 지킨다.

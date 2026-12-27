@@ -14,6 +14,7 @@ mod decision;
 mod grep;
 mod harness;
 mod knowledge;
+mod lifecycle;
 mod native;
 mod postings;
 mod rank;
@@ -23,6 +24,10 @@ mod tree;
 use native::Backend;
 #[derive(Serialize, Deserialize, Clone)]
 struct Settings {
+    #[serde(default)]
+    handoff: bool,
+    #[serde(default)]
+    review: bool,
     #[serde(skip)]
     exact: bool,
     #[serde(default)]
@@ -60,6 +65,8 @@ impl Settings {
         let mut cfg: Self = match fs::read(&path) {
             Ok(raw) => serde_json::from_slice(&raw).with_context(|| path.display().to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self {
+                handoff: false,
+                review: false,
                 embeddings_disabled: false,
                 exact: false,
                 routing: Default::default(),
@@ -125,6 +132,12 @@ enum Scope {
 enum Cmd {
     /// Route locally first and return one bounded JSON response
     Context(harness::Request),
+    /// Preview project entry documents or import missing concepts with --write
+    Init(lifecycle::Init),
+    /// Start from saved handoffs or check the project before closing work
+    Session(lifecycle::Session),
+    /// Draft a project handoff with evidence and a next action
+    Handoff(lifecycle::Handoff),
     /// Convert a Markdown note on stdin to an OKF draft
     Capture(knowledge::Capture),
     /// Report document links, duplicates and review dates in JSON
@@ -437,7 +450,10 @@ fn main() -> Result<()> {
     match cli.command {
         Cmd::Context(r) => harness::run(r, &home, local, global, &cache)?,
         Cmd::Schema => harness::schema()?,
-        Cmd::Capture(r) => knowledge::capture(r, &local, &global)?,
+        Cmd::Session(r) => lifecycle::session(r, local, global, &cache)?,
+        Cmd::Init(r) => lifecycle::init(r, &local, &cache)?,
+        Cmd::Handoff(r) => lifecycle::handoff(r, &local, &global, &cache)?,
+        Cmd::Capture(r) => knowledge::capture(r, &local, &global, &cache)?,
         Cmd::Audit(r) => knowledge::audit(r, local, global, &cache)?,
         Cmd::Grep {
             query,
@@ -485,6 +501,20 @@ fn main() -> Result<()> {
                 &home, mode, model, threads, routing, true
             )?)?
         ),
+        Cmd::Agent {
+            topic: agent::Topic::Hook,
+            lang,
+        } => {
+            // Built-in instructions remain available with a missing or broken config.
+            let (handoff, review) =
+                Settings::resolve(&home, None, None, None, Default::default(), false)
+                    .map(|cfg| (cfg.handoff, cfg.review))
+                    .unwrap_or_else(|_| {
+                        eprintln!("Cannot read settings, using the basic local hook");
+                        (false, false)
+                    });
+            println!("{}", agent::hook(lang, handoff, review));
+        }
         Cmd::Agent { topic, lang } => println!("{}", agent::instructions(topic, lang)),
         Cmd::Hook => println!("{HOOK}"),
         Cmd::Paths => println!(

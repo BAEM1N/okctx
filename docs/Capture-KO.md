@@ -30,3 +30,14 @@ POSIX 셸에서는 `okctx capture --kind Playbook --tag 배포 < note.md`를 쓴
 ## 개정 이력 보존
 
 전체 새 본문을 입력하고 `--save` 대신 `--update project:gate.md --version 1.1.0`을 사용한다. 원본과 출력 초안을 비교한다. 최초 작성일과 확장 필드는 보존되며 이전 검증 표시는 제거된다. 버전을 생략하면 patch가 올라간다. 원본 파일로 바로 리다이렉트하면 입력이 잘릴 수 있다. 이전 개정본은 버전 관리에 남긴다.
+
+## 기존 지식 가져오기와 개정
+
+프로젝트 루트에서 `okctx init`으로 README.md, CONTRIBUTING.md, AGENTS.md, CLAUDE.md 목록을 미리 확인한다. `okctx init --from README.md --write`는 제목·설명과 입력 해시가 있는 Markdown 사본을 만든다. 여러 파일은 --from을 반복한다. 원본 전체를 복사하므로 비밀값을 먼저 확인한다. 상대 링크는 원래 경로라 조정이 필요할 수 있다. 파일별로 저장하며 재실행해도 기존 문서를 덮어쓰지 않는다. 원본 변경 시 review로 표시한다.
+
+자료에 근거한 문서는 `--track Cargo.toml`을 추가한다. --track은 반복할 수 있다. 파일당 1 MiB 이하, 슬래시로 구분한 프로젝트 상대 경로만 허용한다. 숨김 경로나 심볼릭 링크는 제외한다. 프로젝트 루트는 번들 상위 폴더이며 docs/okf는 docs의 상위 폴더다.
+
+1. `okctx context project:gate.md --inspect`의 첫 행에서 개정 해시를 복사한다.
+2. 완성된 새 본문을 `okctx capture --update project:gate.md`의 표준 입력으로 보내 초안을 확인한다. 변경된 근거를 다시 확인한 경우에만 --track을 반복해 해시를 갱신한다.
+3. 같은 본문과 옵션에 `--apply --expect DIGEST`를 추가하면 프로젝트 문서에 반영한다. 검토 이후 파일이 바뀌었으면 거부한다. 이력은 버전 관리로 남긴다. 새 문서 생성에는 하드 링크를 지원하는 파일 시스템이 필요하다.
+4. 개정 시 이전 검토 표시는 해제된다. 실제로 오늘 검토한 경우에만 `--verified-by team:ops`로 검토자를 명시한다. 이 표시는 당사자의 기록이며 서명이나 사실 확인을 보증하지 않는다.

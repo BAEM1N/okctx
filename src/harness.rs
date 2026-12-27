@@ -30,6 +30,15 @@ pub struct Request {
     /// Read ranked Markdown bodies in one call. Auto limits clear semantic matches.
     #[arg(long, value_enum, conflicts_with_all=["section","summary","focus"])]
     evidence: Option<Evidence>,
+    /// Return revision, provenance, input state and outgoing links for an ID
+    #[arg(long,conflicts_with_all=["summary","focus","section","evidence","full","handoffs","exact","mode"])]
+    inspect: bool,
+    /// Read the Markdown body for an ID, respecting budget and offset
+    #[arg(long,conflicts_with_all=["summary","focus","section","evidence","handoffs","exact","mode"])]
+    full: bool,
+    /// List handoff IDs, goals and next actions under a scoped folder
+    #[arg(long,conflicts_with_all=["summary","focus","section","evidence","exact","mode"])]
+    handoffs: bool,
     /// Expand relative Markdown links from the leading result within the scope (requires --evidence all)
     #[arg(long, value_parser=clap::value_parser!(u8).range(1..=2),requires="evidence")]
     follow_links: Option<u8>,
@@ -96,7 +105,8 @@ pub fn schema() -> Result<()> {
         json!({
             "version":env!("CARGO_PKG_VERSION"),"commands":commands,
             "context":{"next":"optional offset within this result set",
-                "rows":{"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
+                "levels":["tree","summary","outline/inspect","read","full"],
+                "rows":{"handoffs":["id","goal","next action","date"],"inspect":["revision, review, input, source or link","values"],"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
                 "search":["id","title"],"summary":["id","title","description","tags"],
                 "outline":["section","depth","heading"]},"read":"text with id and section"}
         })
@@ -318,6 +328,12 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
     let q = r.query.trim();
     ensure!(!q.is_empty(), "empty query");
     let scoped = q.starts_with("project:") || q.starts_with("global:");
+    if r.full || r.inspect || r.handoffs {
+        ensure!(
+            r.via == Via::Auto && scoped && r.handoffs != q.ends_with(".md"),
+            "use a scoped document ID for --full or --inspect and a scoped folder for --handoffs"
+        );
+    }
     if r.follow_links.is_some() {
         ensure!(
             r.evidence == Some(Evidence::All),
@@ -345,6 +361,17 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             let raw = fs::read_to_string(path)?;
             let (meta, body) =
                 parse(&raw, &q[q.find(':').unwrap() + 1..])?.context("not a concept")?;
+            if r.inspect {
+                return emit(
+                    &r,
+                    "inspect",
+                    lifecycle::inspect(&local, q, &raw, &meta, body)?,
+                    None,
+                );
+            }
+            if r.full {
+                return emit(&r, "full", vec![], Some(body));
+            }
             if r.summary {
                 return emit(
                     &r,
@@ -502,6 +529,23 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                     .any(|s| s.to_lowercase().contains(&topic))
             });
         }
+    }
+    if r.handoffs {
+        hits.retain(|h| h.meta.kind == "Handoff");
+        hits.sort_by(|a, b| {
+            b.meta
+                .updated
+                .cmp(&a.meta.updated)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        return emit(
+            &r,
+            "handoffs",
+            hits.into_iter()
+                .map(|h| json!([h.id, h.meta.title, h.meta.description, h.meta.updated]))
+                .collect(),
+            None,
+        );
     }
     if via == Via::Tree {
         let v = tree::show(hits, branch, r.offset, limit.unwrap_or(100) + 1)?;

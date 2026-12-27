@@ -7,11 +7,22 @@ enum Embedding {
     Qwen,
     Both,
 }
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum Toggle {
+    On,
+    Off,
+}
 #[derive(clap::Args)]
 pub struct Setup {
     /// Save without prompting. Only downloads a model when explicitly enabled.
     #[arg(long)]
     yes: bool,
+    /// Include start-of-session handoffs in agent hook
+    #[arg(long, value_enum)]
+    handoff: Option<Toggle>,
+    /// Include end-of-session knowledge review in agent hook
+    #[arg(long, value_enum)]
+    review: Option<Toggle>,
     #[arg(long, value_enum)]
     embedding: Option<Embedding>,
     #[arg(long,value_parser=clap::value_parser!(u8).range(1..=16))]
@@ -53,6 +64,94 @@ fn pick<T: ValueEnum + Copy>(label: &str, default: T) -> Result<T> {
             return Ok(v);
         }
         eprintln!("목록에서 번호 또는 이름을 선택하세요.");
+    }
+}
+fn toggle_numbers(input: &str, enabled: &mut [bool; 4], fixed: [bool; 4]) -> bool {
+    let mut next = *enabled;
+    let mut seen = [false; 4];
+    for key in input
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+    {
+        let Ok(n @ 1..=4) = key.parse::<usize>() else {
+            return false;
+        };
+        if fixed[n - 1] || seen[n - 1] {
+            return false;
+        }
+        seen[n - 1] = true;
+        next[n - 1] = !next[n - 1];
+    }
+    *enabled = next;
+    true
+}
+
+fn checklist(args: &mut Setup, cfg: &Settings, current: Embedding) -> Result<()> {
+    let fixed = [
+        args.embedding.is_some(),
+        args.routing.decision.is_some(),
+        args.handoff.is_some(),
+        args.review.is_some(),
+    ];
+    let mut enabled = [
+        args.embedding.unwrap_or(current) != Embedding::Off,
+        args.routing.decision.unwrap_or(cfg.routing.provider) != decision::Provider::Off,
+        args.handoff.map_or(cfg.handoff, |v| v == Toggle::On),
+        args.review.map_or(cfg.review, |v| v == Toggle::On),
+    ];
+    while !fixed.iter().all(|v| *v) {
+        eprintln!("\nOKF · BM25 · 단계적 읽기 / Always available");
+        for (i, label) in [
+            "로컬 임베딩 / Local embeddings",
+            "원격 판단 / Decision (sends queries to LiteLLM)",
+            "시작 시 인수인계 / Resume handoffs",
+            "종료 시 문서 점검 / Review on finish",
+        ]
+        .iter()
+        .enumerate()
+        {
+            eprintln!(
+                "  {} [{}] {label}{}",
+                i + 1,
+                if enabled[i] { "x" } else { " " },
+                if fixed[i] { " (CLI)" } else { "" }
+            );
+        }
+        let input = ask(
+            "변경할 번호 / Toggle numbers (e.g. 1,3) · Enter to continue",
+            "",
+        )?;
+        if input.is_empty() {
+            break;
+        }
+        if !toggle_numbers(&input, &mut enabled, fixed) {
+            eprintln!("Choose unlocked numbers 1–4 once each.");
+        }
+    }
+    if !enabled[0] {
+        args.embedding = Some(Embedding::Off);
+    }
+    if !enabled[1] {
+        args.routing.decision = Some(decision::Provider::Off);
+    }
+    args.handoff = Some(if enabled[2] { Toggle::On } else { Toggle::Off });
+    args.review = Some(if enabled[3] { Toggle::On } else { Toggle::Off });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checkbox_selection_is_atomic() {
+        let mut bits = [false; 4];
+        let fixed = [false, true, false, false];
+        assert!(toggle_numbers("1,3 4", &mut bits, fixed));
+        assert_eq!(bits, [true, false, true, true]);
+        for invalid in ["1,2", "1,0", "4,4", "1,a", "5"] {
+            assert!(!toggle_numbers(invalid, &mut bits, fixed));
+            assert_eq!(bits, [true, false, true, true]);
+        }
     }
 }
 fn prepare(backend: Backend) -> Result<()> {
@@ -124,8 +223,16 @@ pub fn run(home: &Path, mut args: Setup) -> Result<()> {
         eprintln!(
             "okctx 설정  |  Enter로 현재 값 유지\nBM25는 기본 제공됩니다. 모델이 없으면 선택한 파일을 받습니다. Gemma 약 346 MB, Qwen 약 625 MB, 둘 다 약 971 MB."
         );
+        checklist(&mut args, &cfg, current)?;
         if args.embedding.is_none() {
-            args.embedding = Some(pick("임베딩", current)?)
+            args.embedding = Some(pick(
+                "임베딩 / Model",
+                if current == Embedding::Off {
+                    Embedding::Gemma
+                } else {
+                    current
+                },
+            )?)
         }
         if args.embedding != Some(Embedding::Off) && args.threads.is_none() {
             loop {
@@ -141,7 +248,14 @@ pub fn run(home: &Path, mut args: Setup) -> Result<()> {
             "Decision을 켜면 검색어가 설정한 LiteLLM 및 해당 제공자에 전달됩니다. 비공개 질의에는 off를 사용하세요."
         );
         if args.routing.decision.is_none() {
-            args.routing.decision = Some(pick("Decision", cfg.routing.provider)?)
+            args.routing.decision = Some(pick(
+                "Decision",
+                if cfg.routing.provider == decision::Provider::Off {
+                    decision::Provider::Jev
+                } else {
+                    cfg.routing.provider
+                },
+            )?)
         }
         if args.routing.decision == Some(decision::Provider::Custom)
             && args.routing.decision_model.is_none()
@@ -155,6 +269,12 @@ pub fn run(home: &Path, mut args: Setup) -> Result<()> {
                 },
             )?);
         }
+    }
+    if let Some(v) = args.handoff {
+        cfg.handoff = v == Toggle::On;
+    }
+    if let Some(v) = args.review {
+        cfg.review = v == Toggle::On;
     }
     cfg.routing.update(args.routing)?;
     if let Some(t) = args.threads {
@@ -178,6 +298,9 @@ pub fn run(home: &Path, mut args: Setup) -> Result<()> {
         }
     }
     cfg.save(home)?;
+    if !args.yes {
+        eprintln!("Run okctx agent hook and copy its two lines to AGENTS.md or CLAUDE.md.");
+    }
     println!("{}", serde_json::to_string_pretty(&cfg)?);
     Ok(())
 }

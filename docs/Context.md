@@ -66,3 +66,7 @@ Run `okctx context - --stream --mode semantic --scope project --decision off`. W
 ## Read related material
 
 Try `okctx context "release" --scope project --mode bm25 --evidence all --follow-links 1 --limit 5 --budget 4096`. Follow one or two levels of relative Markdown links breadth first from the top hit. The scope and --under still apply. Cycles, missing files and external URLs are skipped. Ranked hits fill unused slots. Links compete with ranked hits for the same limit, so check the sources before citing them.
+
+## Move from an overview to the body
+
+Use `okctx context project:` for the map, a query with --summary for descriptions, a scoped ID for headings, --inspect for recorded review, revision digest, input status and links, then --section N for a passage. Use --full on the ID for the entire body without frontmatter. Its next offset counts Unicode characters. Use --handoffs on a folder key for handoff rows. All these responses obey the same budget.

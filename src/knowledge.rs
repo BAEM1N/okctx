@@ -2,29 +2,41 @@ use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 pub struct Capture {
     #[arg(long)]
-    description: Option<String>,
+    pub(crate) description: Option<String>,
     #[arg(long)]
-    kind: Option<String>,
+    pub(crate) kind: Option<String>,
     #[arg(long)]
-    author: Option<String>,
+    pub(crate) author: Option<String>,
     #[arg(long = "tag")]
-    tags: Vec<String>,
+    pub(crate) tags: Vec<String>,
     #[arg(long)]
-    source: Vec<String>,
+    pub(crate) source: Vec<String>,
     /// Revise existing metadata, preserving creation date and unknown fields
     #[arg(long)]
-    update: Option<String>,
+    pub(crate) update: Option<String>,
     /// New revision number (defaults to patch increment)
     #[arg(long)]
-    version: Option<semver::Version>,
+    pub(crate) version: Option<semver::Version>,
     /// Create a new file in the project root without replacing existing files
     #[arg(long, conflicts_with = "update")]
-    save: Option<String>,
+    pub(crate) save: Option<String>,
+    /// Record or refresh the digest of a project-relative input (repeatable)
+    #[arg(long)]
+    pub(crate) track: Vec<String>,
+    /// Record an actual review completed today, with an explicit reviewer identity
+    #[arg(long)]
+    pub(crate) verified_by: Option<String>,
+    /// Commit a reviewed project revision, requiring --expect
+    #[arg(long,requires_all=["update","expect"])]
+    pub(crate) apply: bool,
+    /// Current revision digest from context ID --inspect
+    #[arg(long, requires = "apply")]
+    pub(crate) expect: Option<String>,
 }
-fn front(raw: &str) -> Result<Value> {
+pub(crate) fn front(raw: &str) -> Result<Value> {
     let yaml = raw
         .trim_start_matches('\u{feff}')
         .lines()
@@ -34,11 +46,14 @@ fn front(raw: &str) -> Result<Value> {
         .join("\n");
     Ok(serde_yaml_ng::from_str(&yaml)?)
 }
-pub fn capture(c: Capture, local: &Path, global: &Path) -> Result<()> {
-    use std::io::{Read, Write};
+pub fn capture(c: Capture, local: &Path, global: &Path, cache: &Path) -> Result<()> {
+    use std::io::Read;
     let mut raw = String::new();
     std::io::stdin().take(1_048_577).read_to_string(&mut raw)?;
     ensure!(raw.len() <= 1_048_576, "note exceeds 1 MiB");
+    note(c, &raw, local, global, cache)
+}
+pub(crate) fn note(c: Capture, raw: &str, local: &Path, global: &Path, cache: &Path) -> Result<()> {
     let body = raw.trim_start_matches('\u{feff}').trim();
     let mut lines = body.lines();
     let title = lines
@@ -84,6 +99,10 @@ pub fn capture(c: Capture, local: &Path, global: &Path) -> Result<()> {
     let mut meta = json!({"type":"Reference","tags":[],"x-okctx-created":today});
     let mut version = semver::Version::new(1, 0, 0);
     if let Some(id) = &c.update {
+        ensure!(
+            id.starts_with("project:") || (!c.apply && c.track.is_empty()),
+            "apply and track require project scope"
+        );
         let prior = fs::read_to_string(document(local, global, id)?)?;
         let (old, _) = parse(&prior, id)?.context("not a concept")?;
         meta = front(&prior)?;
@@ -133,6 +152,50 @@ pub fn capture(c: Capture, local: &Path, global: &Path) -> Result<()> {
             sources.push(json!({"resource":s}))
         }
     }
+    lifecycle::track(&mut meta, local, &c.track)?;
+    if let Some(reviewer) = c.verified_by {
+        ensure!(
+            reviewer
+                .split_once([':', '/'])
+                .is_some_and(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
+                && !reviewer.contains(['\r', '\n', '\0']),
+            "provide a reviewer identity"
+        );
+        ensure!(
+            lifecycle::checks(&meta, local)
+                .iter()
+                .all(|r| r[1] == "unchanged"),
+            "review changed inputs and explicitly refresh --track before verification"
+        );
+        meta["verified"] = json!([{"by":reviewer,"at":today}]);
+    }
+    let draft = render(meta, body)?;
+    if let Some(expected) = c.expect {
+        let id = c.update.context("missing project ID")?;
+        let path = document(local, global, &id)?;
+        lifecycle::publish(local, &path, &draft, Some(&expected), cache)?;
+        println!(
+            "{}",
+            json!({"id":id,"revision":lifecycle::digest(draft.as_bytes())})
+        );
+        return Ok(());
+    }
+    if let Some(name) = c.save {
+        ensure!(
+            eligible(Path::new(&name))
+                && !name.starts_with('.')
+                && !name.contains(['/', ':', '\\'])
+                && !matches!(name.to_ascii_lowercase().as_str(), "index.md" | "log.md"),
+            "expected a new concept filename e.g. deploy.md"
+        );
+        lifecycle::publish(local, &local.join(&name), &draft, None, cache)?;
+        println!("{}", json!({"id":format!("project:{name}")}));
+    } else {
+        print!("{draft}")
+    }
+    Ok(())
+}
+pub(crate) fn render(mut meta: Value, body: &str) -> Result<String> {
     let mut header = String::new();
     let fields = meta.as_object_mut().context("invalid metadata")?;
     for key in [
@@ -161,23 +224,18 @@ pub fn capture(c: Capture, local: &Path, global: &Path) -> Result<()> {
         header.push_str(&format!("{}: {val}\n", json!(key)));
     }
     let draft = format!("---\n{}---\n\n{body}\n", header);
-    ensure!(parse(&draft, title)?.is_some(), "invalid draft");
-    if let Some(name) = c.save {
-        ensure!(
-            eligible(Path::new(&name))
-                && !name.starts_with('.')
-                && !name.contains(['/', ':', '\\'])
-                && !matches!(name.to_ascii_lowercase().as_str(), "index.md" | "log.md"),
-            "expected a new concept filename e.g. deploy.md"
-        );
-        fs::create_dir_all(local)?;
-        let mut file = fs::File::create_new(local.join(&name))?;
-        file.write_all(draft.as_bytes())?;
-        println!("{}", json!({"id":format!("project:{name}")}));
-    } else {
-        print!("{draft}")
-    }
-    Ok(())
+    ensure!(parse(&draft, "draft")?.is_some(), "invalid draft");
+    Ok(draft)
+}
+
+pub(crate) fn links(id: &str, body: &str) -> BTreeSet<String> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    Parser::new(body)
+        .filter_map(|e| match e {
+            Event::Start(Tag::Link { dest_url, .. }) => target(id, &dest_url),
+            _ => None,
+        })
+        .collect()
 }
 #[derive(clap::Args)]
 pub struct Audit {
@@ -210,7 +268,22 @@ pub(super) fn target(id: &str, url: &str) -> Option<String> {
 }
 
 pub fn audit(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<()> {
-    use pulldown_cmark::{Event, Parser, Tag};
+    println!("{}", report(a, local, global, cache)?);
+    Ok(())
+}
+pub(crate) fn review(local: PathBuf, global: PathBuf, cache: &Path) -> Result<Value> {
+    report(
+        Audit {
+            scope: Scope::Project,
+            days: 180,
+            id: None,
+        },
+        local,
+        global,
+        cache,
+    )
+}
+fn report(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<Value> {
     let hits = tree::collect(
         local.clone(),
         global.clone(),
@@ -256,19 +329,25 @@ pub fn audit(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
             .entry(format!("title:{}", h.meta.title.to_lowercase()))
             .or_default()
             .push(&h.id);
-        let mut add = |url: &str| {
-            if let Some(to) = target(&h.id, url) {
-                edges.insert((&h.id, to));
-            }
+        let inputs = if h.id.starts_with("project:") {
+            lifecycle::checks(&meta, &local)
+        } else {
+            vec![]
         };
-        for event in Parser::new(body) {
-            if let Event::Start(Tag::Link { dest_url, .. }) = event {
-                add(&dest_url)
-            }
+        let review = status != "current" || inputs.iter().any(|v| v[1] != "unchanged");
+        let node = nodes.get_mut(&h.id).unwrap();
+        node["inputs"] = json!(inputs);
+        node["needs_review"] = json!(review);
+        node["revision"] = json!(lifecycle::digest(raw.as_bytes()));
+        node["verification_recorded"] = json!(!lifecycle::reviews(&meta).is_empty());
+        for to in links(&h.id, body) {
+            edges.insert((&h.id, to));
         }
         for s in meta["sources"].as_array().into_iter().flatten() {
             if let Some(u) = s["resource"].as_str() {
-                add(u)
+                if let Some(to) = target(&h.id, u) {
+                    edges.insert((&h.id, to));
+                }
             }
         }
     }
@@ -277,12 +356,34 @@ pub fn audit(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
             node["backlinks"].as_array_mut().unwrap().push(json!(from));
             "links"
         } else {
+            nodes.get_mut(from).unwrap()["needs_review"] = json!(true);
             "missing"
         };
         nodes.get_mut(from).unwrap()[field]
             .as_array_mut()
             .unwrap()
             .push(json!(to));
+    }
+    // One hop of impact. Preserve direct reasons separately.
+    let affected: Vec<_> = nodes
+        .iter()
+        .filter(|(_, n)| n["needs_review"] == true)
+        .flat_map(|(id, n)| {
+            n["backlinks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(move |other| (other.as_str().unwrap().to_owned(), (*id).clone()))
+        })
+        .collect();
+    for (other, id) in affected {
+        if let Some(node) = nodes.get_mut(&other) {
+            node["needs_review"] = json!(true);
+            if node["review_links"].is_null() {
+                node["review_links"] = json!([])
+            }
+            node["review_links"].as_array_mut().unwrap().push(json!(id));
+        }
     }
     if let Some(id) = &a.id {
         ensure!(nodes.contains_key(id), "unknown document in scope");
@@ -291,6 +392,5 @@ pub fn audit(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
     groups.retain(|_, ids| {
         ids.len() > 1 && a.id.as_ref().is_none_or(|id| ids.contains(&id.as_str()))
     });
-    println!("{}", json!({"documents":nodes,"duplicates":groups}));
-    Ok(())
+    Ok(json!({"documents":nodes,"duplicates":groups}))
 }

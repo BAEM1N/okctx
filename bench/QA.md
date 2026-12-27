@@ -2,6 +2,16 @@
 
 [English overview](../README.md#evaluation) · [한국어 요약](../README.ko.md#평가) · [Traces](qa/) · [Offline report](qa_report.py)
 
+## Rust maintenance pilot
+
+[Task harness](dev_tasks.py) · [Measurements](dev-tasks.csv)
+
+From a full Git clone with Rust and Python on PATH, run `python bench/dev_tasks.py target/release/okctx target/dev-tasks.csv` to verify the mutation tests locally. Add --live to send the public tasks to the configured omp model. The Windows pilot used omp with DeepSeek V4.1 Flash Eco. The published baseline is 2f59bab. The script reads that Git revision for the Rust snippets and three background guides.
+
+We masked one fragment in each task covering Markdown indentation, stable tie-breaking, code length and comparison delimiters. Four prewritten alternatives per task were compiled and tested with rustc. Exactly one passed each task. The model chose a letter. No generated code ran. Author-written contracts and handoffs describe the intended behavior. The all-notes arm received the three guides, four contracts and four handoffs. Staged retrieval matched the goal by title and read the linked contract through session start, inspect, outline and section. The model saw all four JSON responses. Local embeddings and remote routing were off.
+
+The 12 calls were shuffled with seed 42. Timing sums measured lookup and generation per case and excludes setup, test compilation and note authoring. Model tokens include cached and output tokens. The four cases were selected by the authors. The pilot tests constrained patch selection with scripted retrieval. It does not measure autonomous editing, long-term knowledge maintenance or cross-provider handoffs.
+
 ## What we tested
 
 - From [KorQuAD v1.0 dev](https://korquad.github.io/dataset/KorQuAD_v1.0_dev.json), choose one question per article with Python random seed 42 and shuffle the 140 cases. Index all 964 paragraphs. Add 9,251 distractors from [Ko-StrategyQA](https://huggingface.co/datasets/taeminlee/Ko-StrategyQA) for a 10,215-page test. This is a reconstructed Korean Wikipedia collection. No live production wiki or user notes were read. Results describe a development sample, not official benchmark scores.

@@ -99,3 +99,24 @@ By default search checks file size and modification time. `--cached` can reuse t
 - **Command missing** — Run the PATH command for your shell above. Check the resolved executable with `Get-Command okctx` in PowerShell or `command -v okctx` in a POSIX shell.
 - **No hits** — Run `okctx paths` from the project, check the frontmatter for a string `type`, then run `okctx tree project: --refresh`. For body text use `okctx grep`.
 - **Embeddings unavailable** — Check `okctx config`, reinstall the runtime for your architecture and rerun setup with the selected model. Use `--mode bm25` while troubleshooting.
+
+## Choose features
+
+Run `okctx setup`. Type numbers separated by commas to toggle checkboxes, then press Enter to accept. On a fresh install, choose `3,4` for a model-free handoff and review workflow.
+
+| Number | Option | Effect |
+|---|---|---|
+| 1 | Local embeddings | Choose Gemma, Qwen or both |
+| 2 | Remote Decision | Send queries to the configured gateway |
+| 3 | Handoff | Add session resumption to agent instructions |
+| 4 | Review | Check changed inputs, missing links and duplicates before closing |
+
+```sh
+okctx setup --yes --embedding off --decision off --handoff on --review on
+okctx init
+okctx agent hook
+```
+
+Preview imports with `init`. Import a reviewed file with `okctx init --from README.md --write`. Copy the two hook lines into AGENTS.md or CLAUDE.md. Regenerate them after changing your choices. [Session workflow](docs/Agents.md)
+
+For the Windows installer use `-Handoff on -Review on`.

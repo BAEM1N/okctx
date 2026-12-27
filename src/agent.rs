@@ -56,12 +56,34 @@ If sources disagree compare applicability, dates and primary evidence. Report un
         (Capture, En) => {
             r#"Save only durable, verified findings. Remove secrets and personal data. Check for existing knowledge within the approved scope.
 Read okctx guide for field rules. Pipe one sanitized Markdown note with an H1 and a lead sentence to okctx capture. Include actual sources only.
+Use --track for project inputs. Inspect the existing ID with --inspect before a revision. Record --verified-by only for an actual completed review.
 For a revision supply the complete new body and --update project:FILE.md. Review stdout before saving. Never redirect over the original. Use --save only for an authorized new file."#
         }
         (Capture, Ko) => {
             r#"재사용할 수 있고 검증된 사실만 남긴다. 비밀값과 개인정보를 제거하고 허용 범위 안에서 중복을 확인한다.
 okctx guide 로 필드 기준을 확인한다. H1 하나와 설명 한 줄을 포함한 Markdown 메모를 okctx capture 표준 입력으로 전달한다. 실제 출처만 적는다.
+프로젝트 원자료는 --track 으로 추적하고 개정 전 --inspect 로 확인한다. 검토를 직접 완료했을 때만 --verified-by 를 기록한다.
 개정은 전체 새 본문과 --update project:FILE.md 를 사용한다. 표준 출력 초안을 검토하고 원본으로 리다이렉트하지 않는다. --save 는 생성이 허용된 새 파일에만 사용한다."#
         }
     }
+}
+
+pub fn hook(lang: Language, handoff: bool, review: bool) -> String {
+    let base = instructions(Topic::Hook, lang);
+    let (start, end) = match lang {
+        Language::En => (
+            "Run okctx session start --configured and check relevant IDs with --inspect. ",
+            " Before closing run okctx session finish --configured and review flagged notes.",
+        ),
+        Language::Ko => (
+            "okctx session start --configured 로 이어받고 관련 ID를 --inspect 로 확인한다. ",
+            " 종료 전 okctx session finish --configured 로 검토할 문서를 확인한다.",
+        ),
+    };
+    format!(
+        "{}{}{}",
+        if handoff { start } else { "" },
+        base,
+        if review { end } else { "" }
+    )
 }

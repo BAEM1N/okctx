@@ -4,7 +4,7 @@
 
 ## Choose your install
 
-For a local first run, disable both optional features. This saves user settings. If already configured, skip installation and inspect `okctx config`.
+For a local first run, disable embeddings and remote decisions. This saves user settings. If already configured, skip installation and inspect `okctx config`.
 
 **Windows x64** — Extract the entire ZIP. In PowerShell, run these commands beside `install.ps1`. To build the ZIP from source, run `./package.ps1` with PowerShell 7, stable Rust, Visual Studio C++ Build Tools, CMake and curl, then extract `target/okctx-win-x64.zip` separately.
 
