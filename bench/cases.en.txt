@@ -1,0 +1,20 @@
+API key rotation|Replace expired credentials and update clients without downtime.|How do I swap the secret my integration uses?|rotate API key
+API request limits|Throttle incoming calls per client and return HTTP 429 on excess traffic.|Why does the endpoint reject me after too many calls?|API rate limits
+Worker retries|Retry transient failures with exponential backoff before giving up.|How long should a job wait before trying again?|worker retry
+Dead letter queue|Inspect undelivered messages after the final processing attempt.|Where do jobs go when all attempts fail?|failed message queue
+Build cache cleanup|Remove stale compiler artifacts from shared build machines.|How can I free disk space on CI runners?|clean build cache
+Browser cache invalidation|Refresh cached static assets by changing their URL after a release.|Why do visitors still see the old stylesheet?|browser cache busting
+Schema migrations|Apply database schema changes in a controlled sequence.|How do I add a column in production?|database migration
+Schema validation|Check incoming JSON payloads against required fields and types.|How do we reject malformed request bodies?|validate JSON
+DNS cutover|Switch domain records to the new load balancer with a short TTL.|How do I move traffic to a different host?|DNS switch
+DNS diagnostics|Trace resolver responses to locate missing or incorrect addresses.|Why does my hostname resolve to the wrong IP?|DNS lookup errors
+Feature flags|Enable experimental behavior for a subset of customer accounts.|Can we try a change with just a few users?|feature rollout
+Session expiry|End idle sessions automatically after thirty minutes of inactivity.|Why am I signed out after lunch?|session timeout
+Password reset|Recover lost passwords using a single use email link.|I forgot my login details. How do I get back in?|reset password
+Email delivery|Investigate bounced mail using provider event logs.|Why are welcome messages missing from inboxes?|email bounce logs
+Queue latency|Measure elapsed time between job creation and worker pickup.|How long are tasks waiting to start?|queue wait time
+Query latency|Identify slow SQL statements using execution plans.|Why is fetching rows taking so long?|slow query
+Disk encryption|Protect stored data on laptops using full volume encryption.|Can someone read the files on a stolen computer?|encrypt disk
+Disk capacity|Monitor available storage and warn operators before a volume fills up.|How much space is left on the server?|free disk space
+Dependency updates|Upgrade third party packages and verify lockfile changes.|How do I get newer library versions safely?|update dependencies
+Dependency audit|Scan installed libraries for known vulnerabilities and prioritize fixes.|Which packages have reported security issues?|dependency security scan

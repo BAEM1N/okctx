@@ -92,7 +92,22 @@ okctx context project:rollback.md --section 2 --budget 500
 
 `okctx agent hook --lang ko`를 실행하고 출력된 두 줄을 `AGENTS.md` 또는 `CLAUDE.md` 끝에 붙이세요. CLI가 기존 지침 파일을 직접 수정하지는 않습니다.
 
-**검색 범위와 개인정보** — 기본 검색은 프로젝트와 개인 폴더 `~/.okf`를 함께 조회합니다. 팀용 지침은 `--scope project --decision off`로 개인 메모를 제외하고 원격 판단을 끕니다. 선택 기능인 [CPU 임베딩](https://baem1n.dev/okctx/ko/search.html)은 로컬에서 실행됩니다. [원격 Decision](https://baem1n.dev/okctx/ko/decision.html)을 켜면 설정한 게이트웨이에 검색어가 전송됩니다.
+## 검색 벤치마크
+
+한국어 20개와 영어 20개로 구성한 자체 합성 문서 모음에서 검색했습니다. 각 칸은 유형별 질의 40개 중 **정답 문서가 첫 번째로 나온 횟수(Hit@1)**입니다.
+
+| 키워드 검색 | 설명에서 발췌한 구절 | 짧은 검색어 | 자연어 질문 |
+|---|---:|---:|---:|
+| okctx BM25 | 40 | 33 | 5 |
+| QMD search | 40 | 12 | 0 |
+| okf-tools keyword | 40 | 10 | 0 |
+| ripgrep 고정 문자열 | 40 | 0 | 0 |
+
+예를 들어 okctx BM25는 ‘배포후상태점검’으로 ‘서비스 배포 검증’을 찾았습니다. 같은 내용을 일상적인 말로 물으면 키워드가 겹치지 않아 놓치기 쉽습니다.
+
+**CPU 임베딩 단독 평가**에서 같은 자연어 질문 40개에 대한 첫 번째 정답 수는 EmbeddingGemma 2가 **34개**, Qwen3-Embedding-0.6B가 **19개**였습니다. 제목과 설명을 벡터로 변환해 코사인 유사도순으로 정렬했습니다.
+
+도구별 색인 필드와 토큰화 방식이 다르고 ripgrep은 경로순으로 정렬했습니다. 이 소규모 실험은 검색 정확도만 측정했습니다. [언어별 결과와 재현 방법](RELATED.md) · [데이터와 실행 코드](https://github.com/BAEM1N/okctx/tree/main/bench)
 
 ## 문서
 
@@ -102,11 +117,11 @@ okctx context project:rollback.md --section 2 --budget 500
 | 메모를 지식으로 저장하거나 기존 문서 개정 | [지식 작성과 개정](https://baem1n.dev/okctx/ko/authoring.html) |
 | 명령어, 설정과 캐시 경로 확인 | [명령어 참조](https://baem1n.dev/okctx/ko/cli.html) |
 | 누락된 링크, 중복 문서, 검색 오류 점검 | [문제 해결](https://baem1n.dev/okctx/ko/troubleshooting.html) |
-| 한국어 검색 비교 실험 재현 | [관련 프로젝트와 벤치마크](RELATED.md) |
+| 검색 실험 재현 | [관련 프로젝트와 벤치마크](RELATED.md) |
 
 ## 기여하기
 
-빌드와 테스트 방법은 [기여 가이드](CONTRIBUTING.md)를 참고하세요. 버그와 기능 제안은 [GitHub Issues](https://github.com/BAEM1N/okctx/issues)에 남겨주세요. 민감한 보안 문제는 [보안 정책](SECURITY.md)에 따라 비공개로 제보해 주세요.
+빌드와 테스트 방법은 [기여 가이드](CONTRIBUTING.md)를 참고하세요. 버그와 기능 제안은 [GitHub Issues](https://github.com/BAEM1N/okctx/issues)에 남겨주세요.
 
 ## 라이선스
 

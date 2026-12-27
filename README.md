@@ -92,7 +92,22 @@ The default budget counts UTF-8 bytes of JSON. Supply a local `--tokenizer` for 
 
 Run `okctx agent hook` and append its two output lines to `AGENTS.md` or `CLAUDE.md`. The CLI leaves existing instructions untouched.
 
-**Privacy** — By default, search includes both the project and `~/.okf`. The team hook uses `--scope project --decision off` to exclude personal notes and prevent remote routing. Optional [CPU embeddings](https://baem1n.dev/okctx/search.html) run locally. [Remote Decision](https://baem1n.dev/okctx/decision.html) sends queries to a configured gateway.
+## Retrieval benchmark
+
+We searched one synthetic collection of 20 Korean and 20 English notes. Each cell counts **how often the intended note ranked first (Hit@1)** out of 40 queries of that type.
+
+| Keyword search | Phrase from description | Short query | Natural question |
+|---|---:|---:|---:|
+| okctx BM25 | 40 | 33 | 5 |
+| QMD search | 40 | 12 | 0 |
+| okf-tools keyword | 40 | 10 | 0 |
+| ripgrep fixed string | 40 | 0 | 0 |
+
+For example, okctx BM25 found “API key rotation” for “rotate API key”. A question like “How do I swap the secret my integration uses?” shares fewer words with the note.
+
+**CPU embeddings alone** ranked the intended note first for **34 of 40** natural questions with EmbeddingGemma 2 and **19 of 40** with Qwen3-Embedding-0.6B. We ranked titles and descriptions by cosine similarity to the same questions.
+
+Indexed fields and tokenization vary across tools. ripgrep returns matches in path order. This small test measures retrieval quality only. [Language breakdown and reproduction steps](RELATED.md) · [Data and scripts](https://github.com/BAEM1N/okctx/tree/main/bench)
 
 ## Documentation
 
@@ -102,11 +117,11 @@ Run `okctx agent hook` and append its two output lines to `AGENTS.md` or `CLAUDE
 | Capture notes and revise existing knowledge | [Authoring guide](https://baem1n.dev/okctx/authoring.html) |
 | Find commands, settings, and cache paths | [CLI reference](https://baem1n.dev/okctx/cli.html) |
 | Check links, duplicates, and missing results | [Troubleshooting](https://baem1n.dev/okctx/troubleshooting.html) |
-| Reproduce the Korean keyword comparison | [Related projects and benchmarks](RELATED.md) |
+| Reproduce the retrieval benchmark | [Related projects and benchmarks](RELATED.md) |
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for build and test instructions. Report bugs or suggest features in [GitHub Issues](https://github.com/BAEM1N/okctx/issues). Follow the [security policy](SECURITY.md) for sensitive reports.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for build and test instructions. Report bugs or suggest features in [GitHub Issues](https://github.com/BAEM1N/okctx/issues).
 
 ## License
 
