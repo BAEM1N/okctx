@@ -43,3 +43,7 @@ With a model installed, pass `--exact` to `search` or `context`. If the default 
 On main, explicit `--mode adaptive` uses BM25 for an exact title or tag match (ASCII case insensitive), hybrid for identifiers containing a hyphen, underscore, period or slash, and semantic search otherwise. If local inference fails, it warns and falls back to BM25. Add `--exact` to bypass the title shortcut, score every vector and report inference failures. Explicit mode selection bypasses remote decisions. Use `--explain` to inspect the route.
 
 BM25 remains the default. Specifying adaptive mode opts into using installed embeddings. Configure how many bodies the agent sees separately in [context budgets](Context.md).
+
+## Reduce initial indexing work
+
+With local embeddings, `--mode cascade` takes the highest positive BM25 matches, up to 32 or the requested limit if larger, then ranks them by cosine. A fresh unfiltered context request reads only those metadata rows from SQLite. With no lexical overlap it returns no hits. Use semantic or hybrid for paraphrases. Adding --exact to cascade scores the whole scope by cosine.

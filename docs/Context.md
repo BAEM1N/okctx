@@ -58,3 +58,11 @@ Run `okctx schema` for available commands and flags. A skip is different from a 
 When `next` exists, repeat the same request with `--offset` set to its numeric value. Append decoded text without inserting separators. Section offsets count Unicode characters and list offsets count rows. Stop when `next` disappears. Search and grep select candidates before pagination. Increase `--limit` for more candidates.
 
 The default budget of 500 counts UTF-8 bytes of serialized JSON including the newline. Supply `--tokenizer /path/to/tokenizer.json` for local token counts without special tokens. If one row cannot fit, increase the budget or request fewer fields.
+
+## Keep one session for a batch
+
+Run `okctx context - --stream --mode semantic --scope project --decision off`. Write one JSON string per line, for example `"release checks"`. Read one JSON response per line. Invalid inputs return `{"kind":"error"}` and diagnostics go to stderr. Close stdin to release the model. The process retains up to one encoder per backend, invalidating it when thread count or model file metadata changes. There is no background daemon.
+
+## Read related material
+
+Try `okctx context "release" --scope project --mode bm25 --evidence all --follow-links 1 --limit 5 --budget 4096`. Follow one or two levels of relative Markdown links breadth first from the top hit. The scope and --under still apply. Cycles, missing files and external URLs are skipped. Ranked hits fill unused slots. Links compete with ranked hits for the same limit, so check the sources before citing them.

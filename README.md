@@ -66,7 +66,37 @@ $ okctx context "Is the deployed service healthy?" --scope project --mode adapti
 
 `--evidence auto` stops at the first gap of at least 0.04 between adjacent semantic scores. This heuristic can miss evidence. Pass `next` as `--offset` to continue, or use `--evidence all` for broader coverage. Add `--exact` to bypass HNSW. [Search rules](docs/Search.md) · [Budget and pagination](docs/Context.md)
 
+For repeated queries, use `okctx context - --stream --mode semantic --scope project --decision off`. Send one JSON string per line. On an M1, median time went from 775 ms per new process to 145 ms for subsequent queries. The first streaming call still took 749 ms. For linked sources, try `--evidence all --follow-links 1`. Use `--mode cascade` to embed a BM25 shortlist of up to 32 pages at the usual limits.
+
 ## Evaluation
+
+### Korean Wikipedia retrieval
+
+One question per KorQuAD dev article, 140 total. The larger collection adds 9,251 Ko-StrategyQA distractors to the same 964 passages. Each pair shows **Hit@1 / Hit@3 counts**. The last two columns are medians on 10,215 pages.
+
+| Method | 964 pages | 10,215 pages | Body tokens | ms |
+|---|---:|---:|---:|---:|
+| BM25 (words) | 60 / 70 | 51 / 65 | 774.5 | 39.44 |
+| BM25 (Kiwi) | 95 / 112 | 84 / 104 | 914 | 66.93 |
+| SQLite FTS5 trigram | 79 / 101 | 74 / 94 | 896.5 | 1.43 |
+| okctx BM25 | 96 / 115 | 84 / 107 | 928 | 1.76 |
+| Semantic (HNSW) | 103 / 120 | 96 / 114 | 1012.5 | 174.29 |
+| Semantic (exact) | 103 / 120 | 97 / 115 | 1012.5 | 296.25 |
+| Hybrid | 107 / 122 | 103 / 118 | 972 | 176.68 |
+| Hybrid RRF | 104 / 123 | 99 / 116 | 955 | 181.19 |
+| Cascade | 105 / 122 | 99 / 117 | 983.5 | 143.93 |
+| Adaptive | 103 / 120 | 96 / 114 | 1012.5 | 185.22 |
+| Adaptive + auto | 103 / 120 | 96 / 114 | 550 | 186.22 |
+
+The first three rows are in-process Windows baselines. okctx uses a warm Mac CLI stream. Compare hits across methods and latency within each environment. Time covers the shortlist except for auto, which reads bodies. Tokens count up to three Markdown bodies with the Qwen tokenizer. Auto reports delivered coverage. All adaptive queries routed to semantic search.
+
+### Answer quality
+
+On 24 of these questions against the 964-page collection with omp and DeepSeek V4.1 Flash Eco, exact answers rose from 7 without retrieval to 18 with BM25 or cascade. Adaptive auto used 30,738 total model tokens versus 40,931 for adaptive with three passages. Exact matches fell from 17 to 16 and median generation time rose from 5.47 to 7.93 seconds. These are small, separate trials.
+
+[All 192 answers scored, Jev routing and MuSiQue results](bench/QA.md) · [Raw metrics](bench/qa/) · [Offline report](bench/qa_report.py)
+
+### Controlled example with 40 notes
 
 We tested 40 natural questions and 40 short queries against 40 Korean and English notes. Each method uses the same CLI to rank up to three candidates and return Markdown in one call. **Evidence sent** counts first responses containing the target passage.
 

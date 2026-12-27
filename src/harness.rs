@@ -11,20 +11,28 @@ enum Via {
 }
 #[derive(ValueEnum, Clone, Copy, PartialEq, Debug)]
 enum Evidence {
+    /// Send the query and up to 1,200 characters of the leading body to Jev via LiteLLM
+    Jev,
     First,
     Auto,
     All,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 pub struct Request {
     /// Query, folder key, or scoped Markdown ID
     query: String,
+    /// Read JSON strings from stdin, returning one response per line. Use - as the query.
+    #[arg(long)]
+    stream: bool,
     #[arg(long, value_enum, default_value = "auto")]
     via: Via,
     /// Read ranked Markdown bodies in one call. Auto limits clear semantic matches.
     #[arg(long, value_enum, conflicts_with_all=["section","summary","focus"])]
     evidence: Option<Evidence>,
+    /// Expand relative Markdown links from the leading result within the scope (requires --evidence all)
+    #[arg(long, value_parser=clap::value_parser!(u8).range(1..=2),requires="evidence")]
+    follow_links: Option<u8>,
     /// Return description and tags with a search hit, or metadata for an ID
     #[arg(long, conflicts_with = "section")]
     summary: bool,
@@ -277,16 +285,45 @@ fn focus(r: &mut Request, local: &Path, global: &Path, id: &str, single: bool) -
     Ok(true)
 }
 
-pub fn run(
-    mut r: Request,
-    home: &Path,
-    local: PathBuf,
-    global: PathBuf,
-    cache: &Path,
-) -> Result<()> {
+pub fn run(r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Path) -> Result<()> {
+    if !r.stream {
+        return one(r, home, local, global, cache);
+    }
+    ensure!(
+        r.query == "-",
+        "use context - --stream with one JSON string per line"
+    );
+    use std::io::{BufRead, Write};
+    native::start_stream();
+    for line in std::io::stdin().lock().lines() {
+        let line = line?;
+        let mut req = r.clone();
+        let value = serde_json::from_str::<String>(&line);
+        let outcome = match value {
+            Ok(q) => {
+                req.query = q;
+                one(req, home, local.clone(), global.clone(), cache)
+            }
+            Err(_) => Err(anyhow::anyhow!("expected a JSON string")),
+        };
+        if let Err(e) = outcome {
+            eprintln!("stream query failed: {e}");
+            println!("{}", json!({"kind":"error"}));
+        }
+        std::io::stdout().flush()?;
+    }
+    Ok(())
+}
+fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Path) -> Result<()> {
     let q = r.query.trim();
     ensure!(!q.is_empty(), "empty query");
     let scoped = q.starts_with("project:") || q.starts_with("global:");
+    if r.follow_links.is_some() {
+        ensure!(
+            r.evidence == Some(Evidence::All),
+            "--follow-links requires --evidence all"
+        );
+    }
     if r.evidence.is_some() || r.exact {
         ensure!(
             matches!(r.via, Via::Auto | Via::Search) && (!scoped || r.via == Via::Search),
@@ -403,6 +440,24 @@ pub fn run(
             false,
         )?;
         r.mode = settings.search_mode(r.mode, r.exact)?;
+        if !r.refresh
+            && !r.exact
+            && branch.is_none()
+            && r.mode == Some(Mode::Cascade)
+            && let Some(found) = rank::cached_cascade(
+                &local,
+                &global,
+                r.scope,
+                cache,
+                q,
+                &settings,
+                limit.unwrap_or(5),
+                r.explain,
+                r.rerank,
+            )?
+        {
+            return emit_hits(&r, &found, &local, &global);
+        }
         if !r.focus
             && !r.rerank
             && !r.refresh
@@ -509,8 +564,80 @@ fn evidence_count(found: &[Hit], policy: Evidence, query: &str) -> usize {
         _ => found.len(),
     }
 }
+fn expand(r: &Request, hits: &[Hit], local: &Path, global: &Path, depth: u8) -> Result<Vec<Hit>> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    use std::collections::{BTreeSet, VecDeque};
+    let Some(seed) = hits.first() else {
+        return Ok(vec![]);
+    };
+    let limit = r.limit.unwrap_or(5) as usize;
+    let branch = r.under.as_deref().map(tree::branch).transpose()?;
+    let mut seen = BTreeSet::from([seed.id.clone()]);
+    let mut out = vec![Hit {
+        id: seed.id.clone(),
+        ..Default::default()
+    }];
+    let mut queue = VecDeque::from([(seed.id.clone(), 0)]);
+    while let Some((id, level)) = queue.pop_front() {
+        if level >= depth || out.len() >= limit {
+            break;
+        }
+        let raw = fs::read_to_string(document(local, global, &id)?)?;
+        let (_, body) = parse(&raw, id.split_once(':').unwrap().1)?.context("not a concept")?;
+        for event in Parser::new(body) {
+            let Event::Start(Tag::Link { dest_url, .. }) = event else {
+                continue;
+            };
+            let Some(next) = knowledge::target(&id, &dest_url) else {
+                continue;
+            };
+            if branch.as_ref().is_some_and(|b| !next.starts_with(b)) || !seen.insert(next.clone()) {
+                continue;
+            }
+            let Ok(path) = document(local, global, &next) else {
+                continue;
+            };
+            let Ok(text) = fs::read_to_string(path) else {
+                continue;
+            };
+            if !matches!(parse(&text, next.split_once(':').unwrap().1), Ok(Some(_))) {
+                continue;
+            }
+            if r.explain {
+                eprintln!("link {id} -> {next}");
+            }
+            queue.push_back((next.clone(), level + 1));
+            out.push(Hit {
+                id: next,
+                ..Default::default()
+            });
+            if out.len() == limit {
+                break;
+            }
+        }
+    }
+    for h in hits {
+        if out.len() == limit {
+            break;
+        }
+        if seen.insert(h.id.clone()) {
+            out.push(Hit {
+                id: h.id.clone(),
+                ..Default::default()
+            });
+        }
+    }
+    Ok(out)
+}
 fn emit_hits(r: &Request, found: &[Hit], local: &Path, global: &Path) -> Result<()> {
     if let Some(policy) = r.evidence {
+        let expanded;
+        let found = if let Some(depth) = r.follow_links {
+            expanded = expand(r, found, local, global, depth)?;
+            &expanded[..]
+        } else {
+            found
+        };
         if r.explain {
             for h in found {
                 eprintln!("candidate={}", h.id);
@@ -525,6 +652,28 @@ fn emit_hits(r: &Request, found: &[Hit], local: &Path, global: &Path) -> Result<
             let raw = fs::read_to_string(document(local, global, &h.id)?)?;
             let (_, body) =
                 parse(&raw, h.id.split_once(':').unwrap().1)?.context("not a concept")?;
+            if policy == Evidence::Jev
+                && rows.is_empty()
+                && remaining.len() > 1
+                && !decision::comparison(&r.query)
+            {
+                let started = std::time::Instant::now();
+                match decision::sufficient(&r.query, body) {
+                    Ok((stop, prob)) => {
+                        if r.explain {
+                            eprintln!(
+                                "jev sufficient={stop} confidence={prob:.3} ms={}",
+                                started.elapsed().as_millis()
+                            );
+                        }
+                        if stop {
+                            rows.push(json!([h.id, body]));
+                            break;
+                        }
+                    }
+                    Err(e) => eprintln!("Jev evidence fallback: {e}"),
+                }
+            }
             bytes = bytes.saturating_add(body.len());
             rows.push(json!([h.id, body]));
             if r.tokenizer.is_none() && bytes > r.budget as usize {

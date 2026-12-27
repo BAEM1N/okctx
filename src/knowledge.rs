@@ -189,7 +189,7 @@ pub struct Audit {
     id: Option<String>,
 }
 
-fn target(id: &str, url: &str) -> Option<String> {
+pub(super) fn target(id: &str, url: &str) -> Option<String> {
     let path = url.split(['#', '?']).next()?;
     if !path.ends_with(".md") || path.starts_with('/') || path.contains([':', '\\']) {
         return None;

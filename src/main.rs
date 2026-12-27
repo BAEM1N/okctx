@@ -590,26 +590,39 @@ fn main() -> Result<()> {
             let mut settings = Settings::resolve(&home, mode, model, threads, routing, false)?;
             let mode = settings.search_mode(mode, exact)?;
             ensure!(!query.trim().is_empty(), "empty query");
-            let direct = if cached
-                && !refresh
-                && under.is_none()
-                && !rerank
-                && settings.mode == Mode::Bm25
-                && (mode.is_some() || settings.routing.provider == decision::Provider::Off)
-            {
-                postings::shortlist(
-                    &local,
-                    &global,
-                    scope,
-                    &cache,
-                    &query,
-                    limit.unwrap_or(5),
-                    explain,
-                )
-                .ok()
-            } else {
-                None
-            };
+            let direct =
+                if cached && !refresh && under.is_none() && !exact && mode == Some(Mode::Cascade) {
+                    rank::cached_cascade(
+                        &local,
+                        &global,
+                        scope,
+                        &cache,
+                        &query,
+                        &settings,
+                        limit.unwrap_or(5),
+                        explain,
+                        rerank,
+                    )?
+                } else if cached
+                    && !refresh
+                    && under.is_none()
+                    && !rerank
+                    && settings.mode == Mode::Bm25
+                    && (mode.is_some() || settings.routing.provider == decision::Provider::Off)
+                {
+                    postings::shortlist(
+                        &local,
+                        &global,
+                        scope,
+                        &cache,
+                        &query,
+                        limit.unwrap_or(5),
+                        explain,
+                    )
+                    .ok()
+                } else {
+                    None
+                };
             let results = if let Some(hits) = direct {
                 hits
             } else {

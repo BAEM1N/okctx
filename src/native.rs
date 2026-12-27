@@ -52,6 +52,19 @@ impl Model {
     }
 }
 
+// A stream owns one bounded slot per backend. Never share sessions across threads.
+struct Warm {
+    fingerprint: blake3::Hash,
+    threads: u8,
+    encoder: Encoder,
+}
+thread_local! {
+    static STREAM: std::cell::RefCell<Option<[Option<Warm>;2]>> = const { std::cell::RefCell::new(None) };
+}
+pub fn start_stream() {
+    STREAM.with(|s| *s.borrow_mut() = Some([None, None]));
+}
+
 struct Encoder {
     session: Session,
     tokenizer: Tokenizer,
@@ -79,32 +92,42 @@ impl Encoder {
             );
         }
         let env = runtime.as_ref().unwrap();
-        let mut tokenizer = Tokenizer::from_file(folder.join("tokenizer.json"))
-            .map_err(anyhow::Error::from_boxed)?;
-        tokenizer
-            .with_truncation(Some(TruncationParams {
-                max_length: 256,
-                ..Default::default()
-            }))
-            .map_err(anyhow::Error::from_boxed)?;
-        // The default efficiency policy can select Core ML, which rejects
-        // Gemma's empty text-only audio/video/image feature tensors.
-        let session = Session::builder(env)?
-            .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
-            .and_then(|s| {
-                s.with_devices(
-                    env.devices()
-                        .filter(|d| d.ep().ok() == Some("CPUExecutionProvider")),
-                    None,
-                )
-            })
-            .and_then(|s| s.with_intra_threads(threads))
-            .and_then(|s| s.with_inter_threads(1))
-            .and_then(|s| s.with_intra_op_spinning(false))
-            .and_then(|s| s.with_inter_op_spinning(false))
-            .and_then(|s| s.with_prepacking(false))
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .commit_from_file(folder.join("model_quantized.onnx"))?;
+        // The tokenizer and CPU session only depend on immutable model files.
+        let (tokenizer, session) = std::thread::scope(|scope| -> Result<_> {
+            let task = scope.spawn(|| -> Result<Tokenizer> {
+                let mut tokenizer = Tokenizer::from_file(folder.join("tokenizer.json"))
+                    .map_err(anyhow::Error::from_boxed)?;
+                tokenizer
+                    .with_truncation(Some(TruncationParams {
+                        max_length: 256,
+                        ..Default::default()
+                    }))
+                    .map_err(anyhow::Error::from_boxed)?;
+                Ok(tokenizer)
+            });
+            // The default efficiency policy can select Core ML, which rejects
+            // Gemma's empty text-only audio/video/image feature tensors.
+            let session = Session::builder(env)?
+                .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
+                .and_then(|s| {
+                    s.with_devices(
+                        env.devices()
+                            .filter(|d| d.ep().ok() == Some("CPUExecutionProvider")),
+                        None,
+                    )
+                })
+                .and_then(|s| s.with_intra_threads(threads))
+                .and_then(|s| s.with_inter_threads(1))
+                .and_then(|s| s.with_intra_op_spinning(false))
+                .and_then(|s| s.with_inter_op_spinning(false))
+                .and_then(|s| s.with_prepacking(false))
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .commit_from_file(folder.join("model_quantized.onnx"))?;
+            let tokenizer = task
+                .join()
+                .map_err(|_| anyhow::anyhow!("tokenizer worker stopped"))??;
+            Ok((tokenizer, session))
+        })?;
         Ok(Self {
             session,
             tokenizer,
@@ -289,7 +312,15 @@ fn model_pass(
         .ok();
     // Reuse one read snapshot for consecutive hits. Drop before inference/writes.
     let mut snapshot = None;
-    let mut encoder = None;
+    let fingerprint = stamp.finalize();
+    let index = usize::from(model == Model::Qwen);
+    let mut encoder = STREAM
+        .with(|s| s.borrow_mut().as_mut()?.get_mut(index)?.take())
+        .filter(|w| w.fingerprint == fingerprint && w.threads == settings.threads)
+        .map(|w| w.encoder);
+    if explain && encoder.is_some() {
+        eprintln!("{} session=reused", model.name());
+    }
     let mut misses = 0usize;
     let mut calls = 0;
     let mut get = |body: &str, title: Option<&str>| -> Result<Vec<f32>> {
@@ -311,12 +342,16 @@ fn model_pass(
             snapshot = None;
         }
         if encoder.is_none() {
+            let loading = Instant::now();
             encoder = Some(Encoder::load(
                 runtime,
                 model,
                 &folder,
                 settings.threads as usize,
-            )?)
+            )?);
+            if explain {
+                eprintln!("{} load_ms={}", model.name(), loading.elapsed().as_millis());
+            }
         }
         let v = encoder.as_mut().unwrap().encode(&text)?;
         misses += 1;
@@ -360,6 +395,17 @@ fn model_pass(
                 }
             }
         }
+    }
+    if let Some(encoder) = encoder {
+        STREAM.with(|s| {
+            if let Some(slots) = s.borrow_mut().as_mut() {
+                slots[index] = Some(Warm {
+                    fingerprint,
+                    threads: settings.threads,
+                    encoder,
+                });
+            }
+        });
     }
     if explain {
         eprintln!(

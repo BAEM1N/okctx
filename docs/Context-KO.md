@@ -57,3 +57,11 @@ okctx context "배포가 정상인지 확인" --mode adaptive --scope project --
 `next`가 있으면 같은 명령의 `--offset`에 그 숫자를 넣는다. 디코딩한 text 사이에 공백이나 줄바꿈을 추가하지 않는다. 본문은 유니코드 문자 단위, 목록은 행 단위다. `next`가 사라지면 멈춘다. 검색과 grep은 먼저 후보 수를 제한하므로 더 많은 후보가 필요하면 `--limit`을 늘린다.
 
 기본 예산 500은 마지막 줄바꿈까지 포함한 JSON의 UTF-8 바이트 수다. `--tokenizer /path/to/tokenizer.json`을 지정하면 특수 토큰을 제외한 로컬 토큰 수를 센다. 한 행도 담지 못하면 예산을 늘리거나 필드를 줄인다.
+
+## 모델 세션 재사용
+
+`okctx context - --stream --mode semantic --scope project --decision off`를 실행한다. 표준 입력에 `"배포 확인"`처럼 JSON 문자열을 한 줄씩 보내고 응답도 한 줄씩 읽는다. 잘못된 입력은 `{"kind":"error"}`로 응답하고 진단은 표준 오류에 쓴다. 모델별로 인코더 하나까지 유지하고 스레드 수나 모델 파일 메타데이터가 바뀌면 다시 로드한다. 입력을 닫으면 프로세스가 종료되고 메모리가 해제된다.
+
+## 관련 근거 읽기
+
+`okctx context "배포" --scope project --mode bm25 --evidence all --follow-links 1 --limit 5 --budget 4096`로 첫 후보의 상대 Markdown 링크를 1~2단계까지 너비 우선으로 탐색한다. --under와 범위를 지키며 순환, 누락된 파일, 외부 URL은 건너뛴다. 남은 자리는 검색 순위대로 채운다. 링크가 기존 후보를 밀어낼 수 있으므로 인용 전 원문을 확인한다.

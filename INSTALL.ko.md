@@ -124,7 +124,7 @@ okctx search "git merge" --decision jev --compact --explain
 okctx config --decision off
 ```
 
-`decide`는 판단 전용 명령이며 제공자를 생략하면 설정에 따라 Jev를 호출할 수 있습니다. 일반 검색의 기본값은 off입니다. 게이트웨이가 검색어를 기록하거나 외부 제공자에게 전달할 수 있으므로 민감한 검색에는 `--decision off`를 명시합니다. 명시적 `--mode bm25`도 외부 판단을 생략합니다.
+`decide`는 판단 전용 명령이며 제공자를 생략하면 설정에 따라 Jev를 호출할 수 있습니다. 일반 검색의 기본값은 off입니다. 게이트웨이가 검색어를 기록하거나 외부 제공자에게 전달할 수 있으므로 민감한 검색에는 `--decision off`를 명시합니다. 명시적 `--mode bm25`도 외부 라우팅을 생략합니다. 별도 옵션인 `--evidence jev`는 라우팅이 꺼져 있어도 질문과 첫 본문 최대 1,200자를 전송하므로 비공개 자료에는 사용하지 마세요.
 
 Jev는 `/v1/systemone`, OpenAI·Gemini·custom은 `/v1/decisions` 형식을 사용합니다. 별칭이 다르면 `--decision-model`을 지정하세요. 기본 선택 확률 기준은 0.75, 제한 시간은 2,500ms입니다. 오류 또는 낮은 확률이면 로컬 설정을 사용합니다.
 

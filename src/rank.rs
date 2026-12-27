@@ -5,6 +5,8 @@ use unicode_normalization::UnicodeNormalization;
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
+    /// Rank at most 32 lexical candidates (or the requested limit) with the local encoder
+    Cascade,
     /// Route exact labels locally, identifiers to hybrid, and prose to semantic search
     Adaptive,
     Hybrid,
@@ -104,6 +106,37 @@ fn adaptive_mode(hits: &[Hit], query: &str, exact: bool) -> Mode {
     Mode::Semantic
 }
 
+// For an explicit cascade on a fresh, unfiltered bundle, decode only
+// the lexical candidates. A shortlist miss falls back to full collection.
+pub fn cached_cascade(
+    local: &Path,
+    global: &Path,
+    scope: Scope,
+    cache: &Path,
+    query: &str,
+    settings: &Settings,
+    limit: usize,
+    explain: bool,
+    rerank: bool,
+) -> Result<Option<Vec<Hit>>> {
+    let Ok(hits) = postings::shortlist(local, global, scope, cache, query, limit.max(32), explain)
+    else {
+        return Ok(None);
+    };
+    if explain {
+        eprintln!("cascade sqlite candidates={}", hits.len());
+    }
+    if hits.is_empty() {
+        return Ok(Some(hits));
+    }
+    let mut dense = settings.clone();
+    dense.mode = Mode::Semantic;
+    rank(
+        hits, query, cache, dense, explain, limit, false, false, false, rerank,
+    )
+    .map(Some)
+}
+
 pub fn rank(
     mut hits: Vec<Hit>,
     query: &str,
@@ -119,6 +152,30 @@ pub fn rank(
     let mut result = vec![];
     let terms: BTreeSet<_> = tokens(query).into_iter().collect();
     ensure!(!terms.is_empty(), "no searchable terms");
+    if settings.mode == Mode::Cascade {
+        settings.mode = Mode::Semantic;
+        if !settings.exact {
+            let bm = postings::scores(&hits, &terms, cache, explain)
+                .unwrap_or_else(|| scan(&hits, &terms));
+            let mut selected: Vec<Scored> = bm
+                .into_iter()
+                .enumerate()
+                .filter(|(_, s)| *s > 0.)
+                .map(|(i, s)| (s, 0., 0., i))
+                .collect();
+            top_scores(&mut selected, limit.max(32));
+            if explain {
+                eprintln!("cascade candidates={}/{}", selected.len(), hits.len());
+            }
+            hits = selected
+                .into_iter()
+                .map(|row| std::mem::take(&mut hits[row.3]))
+                .collect();
+            if hits.is_empty() {
+                return Ok(vec![]);
+            }
+        }
+    }
     let mut mode = settings.mode;
     let adaptive = mode == Mode::Adaptive;
     if adaptive {
@@ -156,7 +213,7 @@ pub fn rank(
     for (index, (sim, bm)) in sims.into_iter().zip(scores).enumerate() {
         let bm = if mode == Mode::Semantic { 0. } else { bm };
         let score = match mode {
-            Mode::Adaptive => unreachable!("adaptive resolved before scoring"),
+            Mode::Adaptive | Mode::Cascade => unreachable!("route resolved before scoring"),
             Mode::Bm25 => bm,
             Mode::Semantic => sim,
             Mode::Hybrid => 0.25 * bm / (bm + 3.) + sim.max(0.),

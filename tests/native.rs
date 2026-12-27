@@ -122,6 +122,23 @@ fn native() {
         assert_eq!(log.matches("encoded=").count(), 2);
         assert!(!log.contains("hnsw:"));
     }
+    let args = [
+        "context",
+        "지식 검색 순서",
+        "--mode",
+        "cascade",
+        "--explain",
+        "--limit",
+        "3",
+    ];
+    let (direct, log) = run(&root, &args);
+    assert!(log.contains("cascade sqlite candidates=32"), "{log}");
+    let (scan, log) = run(&root, &[&args[..], &["--under", "project:"]].concat());
+    assert!(log.contains("cascade candidates=32/512"), "{log}");
+    assert_eq!(direct, scan);
+    let (_, log) = run(&root, &[&args[..], &["--exact"]].concat());
+    assert!(log.contains("vector exact=512"));
+    assert!(!log.contains("cascade sqlite"));
 }
 #[test]
 fn tree_and_compact() {
@@ -448,4 +465,143 @@ fn focus_requires_unambiguous_evidence() {
     fs::copy("okf/release.md", root.join("okf/other.md")).unwrap();
     let (out, _) = run(&root, &["context", query, "--focus", "--refresh"]);
     assert!(out.contains("\"kind\":\"search\""));
+}
+
+#[test]
+fn stream_isolates_bad_queries() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let root = fixture("stream");
+    let mut proc = cli(&root)
+        .args([
+            "context",
+            "-",
+            "--stream",
+            "--mode",
+            "bm25",
+            "--decision",
+            "off",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    proc.stdin
+        .take()
+        .unwrap()
+        .write_all("\"검색\"\n{}\n\"\"\n\"검색\"\n".as_bytes())
+        .unwrap();
+    let out = proc.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let rows: Vec<serde_json::Value> = std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["rows"][0][0], "project:search.md");
+    assert_eq!(rows[1]["kind"], "error");
+    assert_eq!(rows[2]["kind"], "error");
+    assert_eq!(rows[0], rows[3]);
+}
+
+#[test]
+fn linked_evidence_respects_depth_scope_and_cycles() {
+    let root = fixture("links");
+    let dir = root.join("okf/guides");
+    fs::create_dir(&dir).unwrap();
+    for (file, title, body) in [
+        (
+            "a",
+            "launch",
+            "[missing](absent.md) [external](https://example.org/d.md) [outside](../search.md) [b](b.md#sec) [duplicate](./b.md)",
+        ),
+        ("b", "bravo", "[back](a.md) [c](c.md)"),
+        ("c", "charlie", "[a](a.md)"),
+    ] {
+        fs::write(
+            dir.join(format!("{file}.md")),
+            format!("---\ntype: Reference\ntitle: {title}\ndescription: example\n---\n{body}\n"),
+        )
+        .unwrap();
+    }
+    let links = |depth: &str, limit: &str| {
+        let (json, _) = run(
+            &root,
+            &[
+                "context",
+                "launch",
+                "--mode",
+                "bm25",
+                "--under",
+                "project:guides",
+                "--evidence",
+                "all",
+                "--follow-links",
+                depth,
+                "--budget",
+                "4096",
+                "--limit",
+                limit,
+            ],
+        );
+        let data: serde_json::Value = serde_json::from_str(&json).unwrap();
+        data["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[0].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let ids = [
+        "project:guides/a.md",
+        "project:guides/b.md",
+        "project:guides/c.md",
+    ];
+    assert_eq!(links("1", "5"), ids[..2]);
+    assert_eq!(links("2", "5"), ids);
+    assert_eq!(links("2", "1"), ids[..1]);
+    assert!(
+        !cli(&root)
+            .args([
+                "context",
+                "launch",
+                "--evidence",
+                "auto",
+                "--follow-links",
+                "1"
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn jev_without_credentials_keeps_evidence() {
+    let root = fixture("judge");
+    fs::copy(root.join("okf/search.md"), root.join("okf/second.md")).unwrap();
+    let out = cli(&root)
+        .env_remove("LITELLM_API_KEY")
+        .env_remove("LITELLM_BASE_URL")
+        .args([
+            "context",
+            "검색",
+            "--mode",
+            "bm25",
+            "--evidence",
+            "jev",
+            "--budget",
+            "65536",
+            "--decision",
+            "off",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Jev evidence fallback"));
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["rows"].as_array().unwrap().len(), 2);
 }

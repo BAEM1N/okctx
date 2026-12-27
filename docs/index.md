@@ -60,7 +60,7 @@ Personal notes under `$HOME/.okf` use the `global:` prefix. Shared workflows sho
 
 ### Can okctx work offline?
 
-Yes. Once installed, BM25, literal search, section reads and built-in agent instructions run locally. Embedding setup needs the model files. Remote Decision sends a query to the configured provider. Use `--decision off` for private searches.
+Yes. Once installed, BM25, literal search, section reads and built-in agent instructions run locally. Embedding setup needs the model files. Remote Decision sends a query to the configured provider. Use `--decision off` and omit `--evidence jev` for private searches.
 
 ### Does a 500-unit budget mean 500 tokens?
 
@@ -68,4 +68,4 @@ The default counts UTF-8 bytes of the JSON response. To count tokens with a spec
 
 ### Can I keep personal notes out of a team session?
 
-Use `okctx agent hook` to print the project-only instructions. For manual search, combine `--scope project` with `--decision off`. Scope chooses documents and Decision controls query transmission.
+Use `okctx agent hook` to print the project-only instructions. For manual search, combine `--scope project` with `--decision off`. Omit `--evidence jev` to prevent passage transmission.

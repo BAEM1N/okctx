@@ -2,6 +2,8 @@
 
 [한국어](Evidence-KO.md)
 
+The [public QA evaluation](https://github.com/BAEM1N/okctx/blob/main/bench/QA.md) measures passage retrieval and generated answers separately. It covers two corpus sizes, 192 short answers and 120 multi-hop questions.
+
 ## No matching metadata
 
 Stay within the approved scope. Confirm `okctx paths`, shorten the query, then try a literal from the body. This example searches the supplied release note. A grep result gives a file line number, not a section number.

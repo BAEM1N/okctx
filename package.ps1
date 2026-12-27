@@ -48,6 +48,14 @@ try {
     New-Item -ItemType Directory "$stage/okctx-runtime","$stage/okf" -Force | Out-Null
     Copy-Item "$runtime/onnxruntime.dll","$runtime/LICENSE","$runtime/ThirdPartyNotices.txt" "$stage/okctx-runtime"
     New-Item -ItemType Directory "$stage/bench" | Out-Null
+    New-Item -ItemType Directory "$stage/bench/qa" | Out-Null
+    Copy-Item 'bench/QA.md' "$stage/bench"
+    foreach ($script in 'answer','fixture','judge','links','pack','report','route','run','startup') {
+        Copy-Item "bench/qa_$script.py" "$stage/bench"
+    }
+    foreach ($data in 'answers','kq','large','links','route-fresh','route-new','route-old','route-replay','startup') {
+        Copy-Item "bench/qa/$data.csv" "$stage/bench/qa"
+    }
     Copy-Item 'bench/wiki.svg','bench/wiki-ko.svg','bench/speed.csv','bench/lookup.csv','bench/evidence.csv','bench/evidence.py','bench/evidence_report.py','bench/methods.csv','bench/system.csv','bench/methods.py','bench/methods_report.py','bench/cases.txt','bench/cases.en.txt' "$stage/bench"
     # Include the reader guides linked from the two READMEs, independent of the compiled agent instructions.
     New-Item -ItemType Directory -Path "$stage/docs" | Out-Null
