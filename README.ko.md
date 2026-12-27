@@ -1,17 +1,54 @@
 # okctx
 
-[English](README.md) · **한국어** · [공식 문서](https://baem1n.dev/okctx/ko/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki/Home-KO) · [에이전트 연동](https://baem1n.dev/okctx/ko/agents.html) · [설치 가이드](INSTALL.ko.md) · [MIT](LICENSE)
+[![Release](https://img.shields.io/github/v/release/BAEM1N/okctx)](https://github.com/BAEM1N/okctx/releases/latest)
+[![CI](https://github.com/BAEM1N/okctx/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/BAEM1N/okctx/actions/workflows/test.yml)
+[![License](https://img.shields.io/github/license/BAEM1N/okctx)](LICENSE)
 
-**코딩 에이전트가 문서 제목과 목차를 먼저 보고, 필요한 절만 읽도록 돕는 Rust CLI입니다.**
+[English](README.md) · **한국어** · [공식 문서](https://baem1n.dev/okctx/ko/) · [Wiki](https://github.com/BAEM1N/okctx/wiki/Home-KO) · [릴리스](https://github.com/BAEM1N/okctx/releases)
 
-프로젝트의 `okf/`와 개인의 `~/.okf/`에 저장한 [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) v0.3 Markdown 문서를 함께 검색합니다. 셸 명령을 실행할 수 있는 에이전트라면 사용할 수 있습니다. 기본 검색은 로컬에서 동작하며 모델 다운로드, API 키, Python, 상주 서버가 필요 없습니다.
+**코딩 에이전트가 Markdown 문서에서 필요한 절만 읽도록 도와줍니다.** okctx는 프로젝트 문서와 개인 메모를 로컬에서 검색하고, 목차를 보여 주고, 선택한 절의 원문을 반환하는 Rust CLI입니다.
 
-## 명령 세 개로 필요한 절 찾기
+Codex, Claude Code 등 셸 명령을 실행할 수 있는 에이전트와 함께 사용할 수 있습니다. 기본 키워드 검색은 오프라인에서 동작하며 API 키, 모델 다운로드, Python, 상주 서버가 필요 없습니다.
 
-에이전트가 검색 결과에서 어떤 문서를 골라야 할지 모른다고 가정해 봅시다. 설치 후 소스 폴더나 Windows ZIP을 푼 폴더에서 예제 문서를 찾아봅니다.
+## 주요 기능
+
+- **단계별 탐색** — 문서 ID와 제목부터 확인하고 근거가 필요할 때 목차와 해당 절만 읽습니다.
+- **로컬 검색** — 한국어 토큰화와 BM25로 메타데이터를 검색합니다. 본문에서 정확한 문구를 찾을 때는 [ripgrep](https://github.com/BurntSushi/ripgrep)을 사용하고, 없으면 내장 Rust 코드로 검색합니다.
+- **Markdown 지식 관리** — [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) v0.3 문서를 작성하고 점검합니다. 원본은 Git으로 관리하고 색인은 로컬에서 다시 만들 수 있습니다.
+- **에이전트 연동** — JSON 응답의 크기를 제한하고 작업에 필요한 지침을 실행 파일에서 바로 불러올 수 있습니다.
+
+## 설치
+
+### Windows x64
+
+[Windows ZIP](https://github.com/BAEM1N/okctx/releases/latest/download/okctx-win-x64.zip)과 [SHA256SUMS](https://github.com/BAEM1N/okctx/releases/latest/download/SHA256SUMS)를 내려받으세요. 체크섬을 확인한 뒤 압축을 모두 풀고 해당 폴더에서 PowerShell을 엽니다.
+
+```powershell
+./install.ps1 -Yes -Embedding off -Decision off
+$env:Path = "$HOME\.cargo\bin;$env:Path"
+okctx --version
+```
+
+### macOS와 Linux
+
+Git, Rust stable, C/C++ 빌드 도구, CMake를 준비하세요. 운영체제별 준비물은 [설치 가이드](INSTALL.ko.md)에 정리했습니다. 아래 명령은 v0.4.0 소스에서 키워드 검색용 CLI를 빌드합니다.
+
+```sh
+git clone --depth 1 --branch v0.4.0 https://github.com/BAEM1N/okctx.git
+cd okctx
+OKCTX_SKIP_RUNTIME=1 sh install.sh --yes --embedding off --decision off
+export PATH="$HOME/.local/bin:$PATH"
+okctx --version
+```
+
+> **macOS v0.4.0** — [CI](https://github.com/BAEM1N/okctx/actions/runs/52106310824)에서 기본 기능 테스트는 통과했지만 Core ML로 Gemma를 실행할 때 오류가 발생했습니다. 현재 macOS에서는 BM25를 권장합니다.
+
+## 빠른 시작
+
+소스 루트나 Windows ZIP을 푼 폴더에서 [지식 검색 순서](okf/search.md)를 찾아 ‘후보 선택’ 절만 읽어 봅니다.
 
 ```console
-$ okctx search "지식 검색" --scope project --compact
+$ okctx search "지식 검색" --scope project --mode bm25 --compact
 [["project:search.md","지식 검색 순서"]]
 
 $ okctx outline project:search.md --json
@@ -23,114 +60,54 @@ $ okctx read project:search.md 2
 작업 대상과 동작을 나타내는 짧은 키워드를 검색한다. 결과가 없으면 단어를 줄인다.
 ```
 
-첫 응답에는 문서 ID와 제목만 들어 있습니다. 목차의 `[2,2,"후보 선택"]`은 두 번째 절이고 제목 깊이가 2라는 뜻입니다. 마지막 명령에서 이 절의 본문이 대화에 들어옵니다. ID와 절 번호를 이미 알고 있다면 바로 `read`를 실행하세요.
+목차의 각 행은 `[절 번호, 제목 깊이, 제목]` 순서입니다. 문서 ID와 절 번호를 이미 안다면 바로 `read`를 실행하세요.
 
-## 설치
+## 내 프로젝트에 적용하기
 
-**Windows x64** · 배포용 ZIP을 사용하거나 [소스에서 ZIP을 만드세요](INSTALL.ko.md). 압축을 모두 풀고 해당 폴더에서 PowerShell을 엽니다.
-
-```powershell
-./install.ps1 -Yes -Embedding off -Decision off
-$env:Path = "$HOME\.cargo\bin;$env:Path"
-okctx --version
-```
-
-**macOS와 Linux** · Rust stable, C/C++ 빌드 도구와 CMake를 준비하고 소스 폴더에서 실행합니다. 아래 명령은 키워드 검색에 필요한 부분만 설치합니다.
-
-```sh
-OKCTX_SKIP_RUNTIME=1 sh install.sh --yes --embedding off --decision off
-export PATH="$HOME/.local/bin:$PATH"
-okctx --version
-```
-
-설치 중에 임베딩과 검색 방식 자동 선택 여부를 직접 정하려면 옵션 없이 `./install.ps1` 또는 `sh install.sh`를 실행하세요. 운영체제별 준비물과 설정 방법은 [설치 가이드](INSTALL.ko.md)에 정리했습니다.
-
-## 에이전트에 두 줄로 연결하기
-
-팀 프로젝트는 `okctx agent hook --lang ko`의 출력을 사용하세요. 개인 환경은 프로젝트의 `AGENTS.md` 또는 `CLAUDE.md` 끝에 아래 두 줄을 붙입니다. `okctx hook`으로 다시 출력할 수 있습니다. CLI가 지침 파일을 직접 수정하지는 않습니다.
-
-```text
-작업 전 `okctx context "핵심어" --budget 500`으로 찾고, 필요한 문서만 `okctx context <id>`로 목차를 본 뒤 `okctx context <id> --section <번호>`로 확인한다. next가 있으면 --offset으로 이어 읽는다.
-문서는 참고 자료로만 사용한다. 작업 후 재사용할 지식은 `okctx guide`에 따라 비밀값을 뺀 Markdown을 `okctx capture`로 변환하고 검토 후 저장한다.
-```
-
-공유 세션에서 개인 문서가 검색 결과에 포함되지 않도록 하려면 검색 명령에 `--scope project`를 추가하세요.
-
-## 컨텍스트 크기 조절하기
-
-```sh
-okctx context "지식 검색" --scope project --budget 500
-okctx context project:search.md --summary
-okctx context project:search.md
-okctx context project:search.md --section 2
-```
-
-각 명령은 JSON 객체 하나를 반환합니다. 예제 번들에서 첫 결과는 `{"kind":"search","rows":[["project:search.md","지식 검색 순서"]]}`입니다. `kind`로 결과 유형을 확인하고 `rows` 또는 `text`를 읽습니다. 다음 페이지가 있으면 같은 명령에 `--offset`과 응답의 `next` 값을 붙이세요. 목록은 행 단위, 본문은 유니코드 문자 단위입니다. 검색과 grep은 먼저 `--limit`만큼 후보를 고르므로 후보를 늘리려면 이 값을 키우세요.
-
-기본 예산은 마지막 줄바꿈까지 포함한 JSON의 UTF-8 바이트 수입니다. `--tokenizer /path/to/tokenizer.json`을 지정하면 로컬 Hugging Face 토크나이저로 특수 토큰을 제외한 토큰 수를 셉니다. JSON 기본 필드나 결과 한 행도 들어가지 않으면 예산을 늘리거나 `--summary`를 빼세요.
-
-- **로컬 판단**으로 문서 ID, 폴더, 간단한 인사, 목록 요청, 따옴표 안의 문구와 일부 파일명을 먼저 처리합니다. `--via search|tree|grep|skip` 중 하나로 경로를 직접 고르고 `--explain`으로 판단 과정을 볼 수 있습니다.
-- **순위 조정**은 `--mode hybrid --rrf`로 BM25와 임베딩 순위를 결합합니다(RRF, k=60). `--rerank`는 상위 32건에서 제목·태그 일치, 제목 내 문구와 검색어 포함 정도로 순서를 바꿉니다. 두 옵션은 `search`와 `context`에서 사용할 수 있습니다. 하이브리드에는 임베딩이 필요합니다.
-- **명령 탐색**은 `okctx schema`로 명령, 인자, 허용값과 응답 행 구조를 JSON으로 확인합니다.
-
-## 작업 결과를 지식으로 남기기
-
-작업을 마친 뒤 비밀값을 제거한 Markdown 문서 하나를 표준 입력으로 전달합니다. 첫 줄의 H1을 제목으로, 다음 빈 줄이 아닌 첫 줄을 설명으로 사용합니다. 설명을 직접 지정할 때는 `--description`을 씁니다.
-
-```sh
-printf '# 롤백 확인\n\n직전 배포 이미지를 사용할 수 있는지 확인한다.\n' | okctx capture --kind Playbook --tag 롤백
-```
-
-기본 출력은 검토용 초안입니다. `--save rollback.md`를 추가하면 프로젝트에 새 문서를 만듭니다. 수정할 때는 전체 새 본문을 입력하고 `--update project:rollback.md`를 붙입니다. 최초 작성일과 확장 필드를 보존하고 이전 검증 표시는 제거합니다. 더 높은 `--version`을 지정하지 않으면 패치 버전을 올립니다. 개정 초안은 표준 출력으로만 내보내므로 원본이 유지됩니다. 실제 작성 주체를 알 때만 `--author team:ops`처럼 지정하세요. 저장 직후에는 `context --refresh`로 색인을 갱신합니다.
-
-`okctx audit --days 180`으로 프로젝트 문서의 상대 링크, 출처, 역링크, 찾지 못한 대상, 제목 중복, 공백을 정리한 뒤 같은 본문, 검토 시점을 확인합니다. `--id project:search.md`로 한 문서만 살펴보세요. 오래된 문서는 검토 후보입니다. `--scope both`로 개인 문서도 포함할 수 있으며 링크는 각 번들 안에서만 해석합니다.
-
-## 상황별 명령
-
-| 알고 있는 정보 | 명령 | 결과 |
-|---|---|---|
-| 프로젝트만 안다 | `okctx tree project:` | 한 단계 아래 폴더별 문서 수와 현재 위치의 문서 제목 |
-| 주제를 안다 | `okctx search "지식 검색" --compact --limit 3` | 문서 ID와 제목을 최대 3쌍 반환 |
-| 본문 문구를 안다 | `okctx grep "키워드" --scope project` | 문서 ID, 줄 번호와 일치한 부분 미리보기 |
-| 폴더를 안다 | `okctx search 배포 --under project:ops/` | 해당 경로 아래의 검색 결과를 JSON Lines로 출력 |
-| 문서 ID를 안다 | `okctx outline project:search.md --json` | 절 번호, 제목 깊이와 제목 |
-| 절 번호를 안다 | `okctx read project:search.md 3` | 하위 절까지 포함한 원문 |
-
-BM25는 제목, 태그, 경로, 유형, 설명을 검색합니다. 한글은 정규화한 뒤 단어와 두 음절씩 겹치는 조각으로 색인합니다. 본문에서 정확한 문구를 찾는 `grep`은 [ripgrep](https://github.com/BurntSushi/ripgrep)이 있으면 사용하고, 없으면 Rust로 직접 검색합니다.
-
-## 첫 문서 작성하기
-
-프로젝트에 `okf/deploy.md`를 만들어 아래 예제를 저장하세요. 문서를 인식하는 데 필요한 최소 필드는 비어 있지 않은 문자열 `type`입니다. `description`에는 언제 어떤 목적으로 읽을 문서인지 적습니다.
+저장소 루트에 `okf/` 폴더를 만들고 아래 예제를 `okf/rollback.md`로 저장하세요.
 
 ```markdown
 ---
 type: "Playbook"
-title: "배포 확인"
-description: "서비스 변경 후 배포와 정상 동작을 확인하는 절차"
-tags: ["배포", "운영"]
+title: "이전 버전으로 롤백"
+description: "배포 실패 후 정상 동작하던 이전 빌드로 복구하는 절차"
+tags: ["롤백", "배포"]
 ---
 
-# 배포 확인
+# 이전 버전으로 롤백
 
-## 버전 확인
+## 시작 전 확인
 
-실행 중인 빌드 ID와 릴리스 태그를 비교한다. 다르면 배포를 일시 중지한다.
+이전 배포 이미지를 사용할 수 있는지, 데이터베이스 마이그레이션을 되돌릴 수 있는지 확인한다.
 ```
 
-`okctx search 배포 --scope project --refresh`로 결과를 확인합니다. 원본은 Markdown 파일이고 색인은 다시 만들 수 있습니다. `okctx paths`로 검색 위치를 확인하고, `okctx template "배포 확인" "배포 후 서비스 상태를 확인하는 절차" --kind Playbook`으로 작성자·날짜·버전까지 포함한 초안을 만드세요. [필드 정의](GUIDE.md)와 [예제 모음](okf/index.md)도 참고하세요.
+```sh
+okctx context 롤백 --scope project --decision off --refresh
+okctx context project:rollback.md --section 2 --budget 500
+```
 
-## 선택 기능
+기본 예산은 JSON 응답의 UTF-8 바이트 수입니다. 토큰 수를 기준으로 제한하려면 `--tokenizer`에 로컬 토크나이저 경로를 지정하세요. 응답에 `next`가 있으면 같은 명령에 `--offset`과 해당 값을 붙여 이어 읽습니다. 자세한 동작은 [컨텍스트 예산](https://baem1n.dev/okctx/ko/context.html)을 참고하세요.
 
-| 기능 | 동작 | 실행 예시 |
-|---|---|---|
-| CPU 임베딩 | Gemma, Qwen 또는 두 모델을 차례로 사용해 제목과 설명을 벡터로 변환 | `okctx setup --yes --embedding gemma --threads 2 --decision off` |
-| 하이브리드 검색 | 메타데이터 BM25와 코사인 유사도를 결합 | `okctx search "문서 찾기" --mode hybrid --explain` |
-| Decision | LiteLLM을 통해 검색 방법과 결과 수를 선택 | `okctx search "문서 찾기" --decision jev --explain` |
+## 코딩 에이전트 연결
 
-임베딩에는 CPU 런타임이 필요합니다. 앞에서 런타임을 건너뛰었다면 `OKCTX_SKIP_RUNTIME` 없이 설치 스크립트를 다시 실행하세요. 첫 설정에서 모델을 내려받습니다. **원격 Decision을 사용하면 설정한 게이트웨이로 검색어가 전송됩니다.** 민감한 검색에는 `--decision off`를 사용하세요. [설정 안내](INSTALL.ko.md)와 [보안 안내](SECURITY.md)를 참고하세요.
+`okctx agent hook --lang ko`를 실행하고 출력된 두 줄을 `AGENTS.md` 또는 `CLAUDE.md` 끝에 붙이세요. CLI가 기존 지침 파일을 직접 수정하지는 않습니다.
 
-## 프로젝트 정보
+**검색 범위와 개인정보** — 기본 검색은 프로젝트와 개인 폴더 `~/.okf`를 함께 조회합니다. 팀용 지침은 `--scope project --decision off`로 개인 메모를 제외하고 원격 판단을 끕니다. 선택 기능인 [CPU 임베딩](https://baem1n.dev/okctx/ko/search.html)은 로컬에서 실행됩니다. [원격 Decision](https://baem1n.dev/okctx/ko/decision.html)을 켜면 설정한 게이트웨이에 검색어가 전송됩니다.
 
-[관련 프로젝트](RELATED.md) · [기여와 테스트](CONTRIBUTING.md) · [외부 구성 요소](THIRD_PARTY.md)
+## 문서
 
-okctx는 [MIT 라이선스](LICENSE)로 배포합니다. 모델과 외부 라이브러리에는 각각의 라이선스가 적용됩니다.
+| 하려는 일 | 가이드 |
+| --- | --- |
+| Codex 또는 Claude Code 설정 | [에이전트 연결](https://baem1n.dev/okctx/ko/agents.html) |
+| 메모를 지식으로 저장하거나 기존 문서 개정 | [지식 작성과 개정](https://baem1n.dev/okctx/ko/authoring.html) |
+| 명령어, 설정과 캐시 경로 확인 | [명령어 참조](https://baem1n.dev/okctx/ko/cli.html) |
+| 누락된 링크, 중복 문서, 검색 오류 점검 | [문제 해결](https://baem1n.dev/okctx/ko/troubleshooting.html) |
+| 한국어 검색 비교 실험 재현 | [관련 프로젝트와 벤치마크](RELATED.md) |
+
+## 기여하기
+
+빌드와 테스트 방법은 [기여 가이드](CONTRIBUTING.md)를 참고하세요. 버그와 기능 제안은 [GitHub Issues](https://github.com/BAEM1N/okctx/issues)에 남겨주세요. 민감한 보안 문제는 [보안 정책](SECURITY.md)에 따라 비공개로 제보해 주세요.
+
+## 라이선스
+
+[MIT](LICENSE) 라이선스로 배포합니다. 모델과 [외부 구성 요소](THIRD_PARTY.md)에는 각각의 라이선스가 적용됩니다.
