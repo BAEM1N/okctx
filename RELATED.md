@@ -26,7 +26,42 @@ For the data format, see the [Open Knowledge Format specification](https://githu
 
 [MuSiQue-Ans dev v1.0](https://huggingface.co/datasets/dgslibisey/MuSiQue/tree/main) · [Scripts and per-question measurements](https://github.com/BAEM1N/okctx/tree/main/bench)
 
-### Retrieval and disclosure · 검색과 근거 전달
+### Bounded evidence · 예산 안에서 근거 전달
+
+[CLI benchmark](bench/evidence.py) · [Raw results](bench/evidence.csv) · [Offline checks](bench/evidence_report.py)
+
+**What changed.** The older study below estimated a payload after timing search. This study times a single real `context` process per policy, including opening the selected Markdown files and serializing the final response. Only stdout is sent to the agent. Diagnostics on stderr identify the full ranked list before the reading policy is applied. The CLI itself uses a byte budget. The independent Qwen tokenizer counts every returned JSON response including its envelope, IDs, continuation offset if present, and trailing newline.
+
+**Protocol.** Windows x64, 40 synthetic one-passage notes, 20 per language, one short query and one natural question per note. The body repeats the title and description. We warm the Gemma embedding for each query, then shuffle six policies with seed 42. Every timed command uses the project scope, a three-candidate cap, 4,096 bytes, local routing and diagnostic output. Both model inference on cache miss and answer generation are excluded. Other local tasks ran concurrently. Each method runs once per query. The p95 uses the 76th smallest time of 80. Small timing gaps do not establish a general speedup.
+
+| Policy, 80 queries | Passages sent | Total stdout tokens | Sum of elapsed seconds |
+| --- | ---: | ---: | ---: |
+| Dense / all | 240 | 8,393 | 5.75 |
+| BM25 / all | 136 | 5,065 | 4.76 |
+| Hybrid / all | 240 | 8,397 | 5.84 |
+| Adaptive / first | 80 | 3,639 | 5.91 |
+| Adaptive / auto | 135 | 5,333 | 5.87 |
+| Adaptive / all | 240 | 8,393 | 5.99 |
+
+Every adaptive query took the semantic route. Auto sent one passage 50 times, two passages five times, and three passages 25 times. Exact labels and structured identifiers are covered by functional tests only. Timings come from the development build before the final routing refactor and budget guard. The fixture fits the guard in all cases.
+
+이번 표본의 적응형 검색은 80건 모두 의미 검색을 선택했습니다. 자동 정책에서 본문 한 개를 보낸 경우는 50건, 두 개는 5건, 세 개는 25건이었습니다. 제목 일치와 식별자 분기는 기능 테스트로 확인했습니다. 시간은 최종 코드 정리와 읽기 예산 검사 보완 전의 개발 빌드로 측정했습니다. 모든 응답은 예산 안에 들어왔습니다.
+
+**Scoring.** Hit@1 and Hit@3 use the target ID in the ranked candidates. Evidence requires its actual body in the JSON. Missing hits and empty results are included. The script checks every body against its source. Across the adaptive policies the candidate ranking is fixed. First opens one body. Auto reads until the first adjacent semantic score gap of at least 0.04. All opens the full shortlist when it fits. These are first-response measurements. A continuation is a separate call with its own cost. We used this small development corpus to design the experiment. It is not a held-out test of generalization.
+
+기존 실험은 검색을 끝낸 뒤 전달할 데이터를 추정했습니다. 이번 실험은 CLI 시작부터 파일 읽기와 최종 JSON 반환까지 실제 시간을 측정했습니다. 에이전트에 전달하는 표준 출력만 Qwen 토크나이저로 셌습니다. 적중은 진단 출력의 후보 ID에서 계산했고, 근거 전달은 반환된 본문과 원문이 일치할 때만 인정했습니다. 후속 호출과 답변 생성은 제외했습니다. 같은 데이터로 실험을 설계했으므로 별도 프로젝트에서의 성능을 보장하지 않습니다.
+
+```sh
+# Validate the published rows offline, Python 3.12, no model required.
+python bench/evidence_report.py
+
+# Measure a fresh run with the CPU runtime, Gemma and the tokenizers package installed.
+cargo build --release --locked
+python bench/evidence.py target/release/okctx /path/to/qwen/tokenizer.json new.csv
+python bench/evidence_report.py new.csv
+```
+
+### Earlier search and payload simulation · 이전 검색 및 전달량 추정
 
 [Reproduction script](bench/methods.py) · [Paired rows](bench/methods.csv)
 
@@ -61,7 +96,7 @@ Dense minus hybrid Hit@1 was +23.75 percentage points. A paired bootstrap over d
 #### Research and implementations · 관련 연구와 구현
 
 - [BEIR](https://arxiv.org/abs/2104.08663) compares retrieval across 18 datasets. We retain BM25 as a baseline and report the bilingual fixture separately from MuSiQue. These are local experiments, not BEIR scores.
-- [Adaptive-RAG](https://arxiv.org/abs/2403.14403) studies routing by question complexity. A useful next comparison is a fixed first read against a second read triggered by insufficient evidence. This run uses fixed policies and no learned router.
+- [Adaptive-RAG](https://arxiv.org/abs/2403.14403) studies routing by question complexity. The bounded experiment above uses a local score-gap rule to vary the number of passages. It does not train a router or assess answer correctness.
 - [Lost in the Middle](https://arxiv.org/abs/2307.03172) studies how evidence position affects model behavior. Sending the right passage is a retrieval metric. It does not prove that a model used it correctly.
 - [Tantivy](https://github.com/quickwit-oss/tantivy) and [sqlite-vec](https://github.com/asg017/sqlite-vec) are implementation references for Rust text indexing and SQLite vector search. Neither is linked into okctx or timed in this experiment.
 - [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) separates building context, using it and measuring its effect on agent answers. The small agent pilot below uses a separate task and cannot be inferred from retrieval scores.

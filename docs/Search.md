@@ -37,3 +37,9 @@ okctx context deploy --mode semantic --exact --explain
 ```
 
 With a model installed, pass `--exact` to `search` or `context`. If the default is BM25, also specify `--mode semantic` or `--mode hybrid`. This bypasses decision routing and title shortcuts, scores all vectors in scope and reports inference failures. It is incompatible with `--focus`. The result limit only caps output. Add `--refresh` to `context` to include the latest edits.
+
+## Choose a local retrieval method
+
+On main, explicit `--mode adaptive` uses BM25 for an exact title or tag match (ASCII case insensitive), hybrid for identifiers containing a hyphen, underscore, period or slash, and semantic search otherwise. If local inference fails, it warns and falls back to BM25. Add `--exact` to bypass the title shortcut, score every vector and report inference failures. Explicit mode selection bypasses remote decisions. Use `--explain` to inspect the route.
+
+BM25 remains the default. Specifying adaptive mode opts into using installed embeddings. Configure how many bodies the agent sees separately in [context budgets](Context.md).

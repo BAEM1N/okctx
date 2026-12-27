@@ -154,6 +154,54 @@ fn tree_and_compact() {
     );
 }
 #[test]
+fn evidence_pages_and_budget() {
+    let root = fixture("evidence");
+    for name in ["b", "c"] {
+        fs::copy("okf/search.md", root.join(format!("okf/{name}.md"))).unwrap();
+    }
+    let read = |policy: &str, offset: &str, budget: &str| {
+        let (s, log) = run(
+            &root,
+            &[
+                "context",
+                "지식 검색 순서",
+                "--mode",
+                "adaptive",
+                "--scope",
+                "project",
+                "--evidence",
+                policy,
+                "--budget",
+                budget,
+                "--offset",
+                offset,
+                "--limit",
+                "3",
+                "--explain",
+            ],
+        );
+        assert!(log.contains("adaptive mode=Bm25") && !log.contains("encoded="));
+        assert!(s.trim_end().len() < budget.parse::<usize>().unwrap());
+        serde_json::from_str::<serde_json::Value>(&s).unwrap()
+    };
+    let all = read("all", "0", "4096");
+    assert_eq!(all["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(all["kind"], "evidence");
+    let first = read("first", "0", "4096");
+    assert_eq!(first["next"], 1);
+    assert_eq!(first["rows"][0], all["rows"][0]);
+    assert!(first["rows"][0][1].as_str().unwrap().contains("후보 선택"));
+    let next = read("first", "1", "4096");
+    assert_eq!(next["rows"][0], all["rows"][1]);
+    assert_eq!(next["next"], 2);
+    assert!(read("first", "2", "4096").get("next").is_none());
+    let small = read("auto", "0", "100");
+    assert_eq!(small["rows"][0][0], first["rows"][0][0]);
+    assert!(small["rows"][0][1].is_null());
+    assert_eq!(small["next"], 1);
+}
+
+#[test]
 fn setup_and_grep() {
     let root = fixture("setup");
     let read =

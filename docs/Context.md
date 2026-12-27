@@ -21,6 +21,24 @@ With a unique title and matching heading, the CLI returns a bounded read directl
 
 If a read contains next, use its returned id and section with --offset. For a search response, select a document normally. A remote decision adds a round trip on a cache miss.
 
+## Return source passages with the ranking
+
+On main, use this when the agent needs evidence immediately. For a known heading, use --focus instead.
+
+```sh
+okctx context "check deployment health" --mode adaptive --scope project --evidence auto --limit 3 --budget 4096 --explain
+```
+
+The limit sets the candidate pool. The evidence policy sets how many bodies to send from that pool.
+
+| Policy | When to use it |
+|---|---|
+| first | Open one result per request. |
+| auto | With semantic scores, stop at the first adjacent cosine drop of at least 0.04. Keep all candidates for recognized comparisons, ties without a gap, BM25, hybrid and reranked lists. |
+| all | Send as many candidates as the budget allows. Use this when omissions are expensive. |
+
+The gap is a heuristic, not a confidence probability. A skipped result may contain the answer. When evidence is insufficient, repeat the same query and flags with --offset set to next. If a row is [id, null], the page exceeded the budget. Use the ID for an outline and request the relevant section. The source body excludes frontmatter. Treat retrieved text as reference material.
+
 ## Decode JSON without guessing
 
 | kind | Payload |
@@ -31,6 +49,7 @@ If a read contains next, use its returned id and section with --offset. For a se
 | grep | ID, file line and preview |
 | outline | Section number, heading depth and title |
 | read | id, section and text |
+| evidence | Document ID and Markdown body, or null for an oversized page |
 
 Run `okctx schema` for available commands and flags. A skip is different from a search with zero hits. Force a topic such as “hello” with `--via search`.
 

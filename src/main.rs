@@ -408,6 +408,8 @@ fn sections(body: &str) -> Vec<(usize, usize, &str)> {
 #[derive(Serialize, Default)]
 struct Hit {
     #[serde(skip)]
+    cosine: Option<f32>,
+    #[serde(skip)]
     record: Option<catalog::Record>,
     id: String,
     #[serde(flatten)]
@@ -753,7 +755,7 @@ fn retrieve(
         hits,
         &query,
         &cache,
-        &settings,
+        settings,
         explain,
         limit.unwrap_or(inferred),
         refresh,

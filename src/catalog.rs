@@ -103,6 +103,7 @@ fn update(
             let (meta, len) = if let Some(meta) = change.meta {
                 let encoded = serde_json::to_string(&meta)?;
                 let hit = Hit {
+                    cosine: None,
                     id: format!("project:{}", change.path),
                     meta,
                     record: None,
@@ -174,6 +175,7 @@ fn load(
     let mut hits = Vec::new();
     while let Some(r) = rows.next()? {
         hits.push(Hit {
+            cosine: None,
             id: format!("{prefix}:{}", r.get::<_, String>(1)?),
             meta: serde_json::from_slice(r.get_ref(2)?.as_bytes()?)?,
             record: Some(Record {
@@ -206,6 +208,7 @@ pub fn collect(
                 .filter(|row| row.path.starts_with(branch))
                 .filter_map(|row| {
                     Some(Hit {
+                        cosine: None,
                         id: format!("{prefix}:{}", row.path),
                         meta: row.meta?,
                         record: None,

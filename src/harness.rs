@@ -9,12 +9,22 @@ enum Via {
     Grep,
     Search,
 }
+#[derive(ValueEnum, Clone, Copy, PartialEq, Debug)]
+enum Evidence {
+    First,
+    Auto,
+    All,
+}
+
 #[derive(clap::Args)]
 pub struct Request {
     /// Query, folder key, or scoped Markdown ID
     query: String,
     #[arg(long, value_enum, default_value = "auto")]
     via: Via,
+    /// Read ranked Markdown bodies in one call. Auto limits clear semantic matches.
+    #[arg(long, value_enum, conflicts_with_all=["section","summary","focus"])]
+    evidence: Option<Evidence>,
     /// Return description and tags with a search hit, or metadata for an ID
     #[arg(long, conflicts_with = "section")]
     summary: bool,
@@ -78,7 +88,7 @@ pub fn schema() -> Result<()> {
         json!({
             "version":env!("CARGO_PKG_VERSION"),"commands":commands,
             "context":{"next":"optional offset within this result set",
-                "rows":{"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
+                "rows":{"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
                 "search":["id","title"],"summary":["id","title","description","tags"],
                 "outline":["section","depth","heading"]},"read":"text with id and section"}
         })
@@ -130,7 +140,16 @@ fn route(q: &str) -> Via {
     Via::Search
 }
 
-fn emit(r: &Request, kind: &str, mut rows: Vec<Value>, text: Option<&str>) -> Result<()> {
+fn emit(r: &Request, kind: &str, rows: Vec<Value>, text: Option<&str>) -> Result<()> {
+    emit_rows(r, kind, rows, text, None)
+}
+fn emit_rows(
+    r: &Request,
+    kind: &str,
+    mut rows: Vec<Value>,
+    text: Option<&str>,
+    total: Option<usize>,
+) -> Result<()> {
     let tokenizer = r
         .tokenizer
         .as_ref()
@@ -178,15 +197,24 @@ fn emit(r: &Request, kind: &str, mut rows: Vec<Value>, text: Option<&str>) -> Re
         }
     } else {
         let cap = r.limit.unwrap_or(100) as usize;
-        let skip = if kind == "tree" { 0 } else { r.offset };
+        let skip = if kind == "tree" || total.is_some() {
+            0
+        } else {
+            r.offset
+        };
         let has_more = rows.len().saturating_sub(skip) > cap;
         rows = rows.into_iter().skip(skip).take(cap).collect();
-        if has_more {
-            out["next"] = json!(r.offset + cap);
+        let next = r.offset.saturating_add(rows.len());
+        if has_more || total.is_some_and(|n| next < n) {
+            out["next"] = json!(next);
         }
         out["rows"] = Value::Array(rows);
         while !fits(&out)? {
             let items = out["rows"].as_array_mut().unwrap();
+            if kind == "evidence" && items.len() == 1 && !items[0][1].is_null() {
+                items[0][1] = Value::Null;
+                continue;
+            }
             ensure!(items.len() > 1, "budget too small for one row");
             items.pop();
             let next = r.offset + items.len();
@@ -259,13 +287,12 @@ pub fn run(
     let q = r.query.trim();
     ensure!(!q.is_empty(), "empty query");
     let scoped = q.starts_with("project:") || q.starts_with("global:");
-    if r.exact {
+    if r.evidence.is_some() || r.exact {
         ensure!(
-            matches!(r.via, Via::Auto | Via::Search)
-                && (!scoped || r.via == Via::Search)
-                && !r.focus,
-            "--exact requires a search query without --focus"
+            matches!(r.via, Via::Auto | Via::Search) && (!scoped || r.via == Via::Search),
+            "--evidence and --exact require a search query"
         );
+        ensure!(!r.focus, "--exact cannot be used with --focus");
         r.via = Via::Search;
     }
     let under = r.under.as_deref().map(tree::branch).transpose()?;
@@ -286,6 +313,7 @@ pub fn run(
                     &r,
                     "summary",
                     vec![summary(&Hit {
+                        cosine: None,
                         id: q.into(),
                         meta,
                         record: None,
@@ -391,7 +419,7 @@ pub fn run(
                 r.explain,
             )
         {
-            return emit_hits(&r, &found);
+            return emit_hits(&r, &found, &local, &global);
         }
         Some(settings)
     } else {
@@ -463,9 +491,48 @@ pub fn run(
     {
         return Ok(());
     }
-    emit_hits(&r, &found)
+    emit_hits(&r, &found, &local, &global)
 }
-fn emit_hits(r: &Request, found: &[Hit]) -> Result<()> {
+fn evidence_count(found: &[Hit], policy: Evidence, query: &str) -> usize {
+    match policy {
+        Evidence::First => found.len().min(1),
+        Evidence::Auto if !decision::comparison(query) => {
+            for (i, pair) in found.windows(2).enumerate() {
+                if let (Some(a), Some(b)) = (pair[0].cosine, pair[1].cosine)
+                    && a - b >= 0.04
+                {
+                    return i + 1;
+                }
+            }
+            found.len()
+        }
+        _ => found.len(),
+    }
+}
+fn emit_hits(r: &Request, found: &[Hit], local: &Path, global: &Path) -> Result<()> {
+    if let Some(policy) = r.evidence {
+        if r.explain {
+            for h in found {
+                eprintln!("candidate={}", h.id);
+            }
+        }
+        let remaining = found.get(r.offset..).unwrap_or_default();
+        let count = evidence_count(remaining, policy, &r.query);
+        let mut rows = Vec::new();
+        // Avoid loading more pages when even unescaped bodies exhaust the byte budget.
+        let mut bytes = 0usize;
+        for h in remaining.iter().take(count) {
+            let raw = fs::read_to_string(document(local, global, &h.id)?)?;
+            let (_, body) =
+                parse(&raw, h.id.split_once(':').unwrap().1)?.context("not a concept")?;
+            bytes = bytes.saturating_add(body.len());
+            rows.push(json!([h.id, body]));
+            if r.tokenizer.is_none() && bytes > r.budget as usize {
+                break;
+            }
+        }
+        return emit_rows(r, "evidence", rows, None, Some(found.len()));
+    }
     let rows = found
         .iter()
         .map(|h| {
@@ -477,4 +544,24 @@ fn emit_hits(r: &Request, found: &[Hit]) -> Result<()> {
         })
         .collect();
     emit(r, if r.summary { "summary" } else { "search" }, rows, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn auto_evidence_preserves_ambiguous_hits() {
+        let rows: Vec<_> = [0.72, 0.71, 0.6]
+            .into_iter()
+            .map(|v| Hit {
+                cosine: Some(v),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(evidence_count(&rows, Evidence::Auto, "restart"), 2);
+        assert_eq!(evidence_count(&rows[1..], Evidence::Auto, "restart"), 1);
+        assert_eq!(evidence_count(&rows, Evidence::Auto, "배포 비교"), 3);
+        assert_eq!(evidence_count(&rows, Evidence::All, "restart"), 3);
+        assert_eq!(evidence_count(&[], Evidence::First, "restart"), 0);
+    }
 }

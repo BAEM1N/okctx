@@ -172,6 +172,7 @@ mod tests {
 
     fn fixture(n: usize) -> Vec<Hit> {
         (0..n).map(|i|Hit{
+            cosine:None,
             id:format!("project:{i}.md"),
             meta:serde_json::from_value(serde_json::json!({"type":"Topic","title":i.to_string(),"description":"","tags":[]})).unwrap(),
             record:Some(catalog::Record{bundle:1,revision:1,doc:i as i64+1,len:1,scope:[1;32]})

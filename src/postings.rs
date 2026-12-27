@@ -168,6 +168,7 @@ pub fn shortlist(
             eprintln!("{id} bm25={score:.3} cosine=0.0000 score={score:.3}")
         }
         out.push(Hit {
+            cosine: None,
             id,
             record: None,
             meta: serde_json::from_str(&raw)?,

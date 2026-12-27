@@ -2,9 +2,11 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
-#[derive(Clone, Copy, ValueEnum, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
+    /// Route exact labels locally, identifiers to hybrid, and prose to semantic search
+    Adaptive,
     Hybrid,
     Bm25,
     Semantic,
@@ -80,11 +82,33 @@ pub(super) fn scan(hits: &[Hit], terms: &BTreeSet<String>) -> Vec<f32> {
         .collect()
 }
 
+fn adaptive_mode(hits: &[Hit], query: &str, exact: bool) -> Mode {
+    let label = query.trim();
+    if !exact
+        && hits.iter().any(|h| {
+            h.meta.title.eq_ignore_ascii_case(label)
+                || h.meta
+                    .tags
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(label))
+        })
+    {
+        return Mode::Bm25;
+    }
+    if label.split_whitespace().any(|word| {
+        let word = word.trim_end_matches(['.', '?', '!']);
+        word.contains(['-', '_', '.', '/']) && word.chars().any(|c| c.is_ascii_alphanumeric())
+    }) {
+        return Mode::Hybrid;
+    }
+    Mode::Semantic
+}
+
 pub fn rank(
     mut hits: Vec<Hit>,
     query: &str,
     cache: &Path,
-    settings: &Settings,
+    mut settings: Settings,
     explain: bool,
     limit: usize,
     refresh: bool,
@@ -96,6 +120,14 @@ pub fn rank(
     let terms: BTreeSet<_> = tokens(query).into_iter().collect();
     ensure!(!terms.is_empty(), "no searchable terms");
     let mut mode = settings.mode;
+    let adaptive = mode == Mode::Adaptive;
+    if adaptive {
+        mode = adaptive_mode(&hits, query, settings.exact);
+        settings.mode = mode;
+        if explain {
+            eprintln!("adaptive mode={mode:?}");
+        }
+    }
     let mut scores = if mode == Mode::Semantic {
         vec![0.; hits.len()]
     } else {
@@ -105,10 +137,10 @@ pub fn rank(
         vec![0.; hits.len()]
     } else {
         match native::similarities(
-            &hits, query, cache, settings, refresh, explain, limit, &scores,
+            &hits, query, cache, &settings, refresh, explain, limit, &scores,
         ) {
             Ok(v) => v,
-            Err(e) if auto => {
+            Err(e) if (auto || adaptive) && !settings.exact => {
                 eprintln!("Embedding unavailable ({e}), using BM25");
                 if mode == Mode::Semantic {
                     scores = postings::scores(&hits, &terms, cache, explain)
@@ -124,6 +156,7 @@ pub fn rank(
     for (index, (sim, bm)) in sims.into_iter().zip(scores).enumerate() {
         let bm = if mode == Mode::Semantic { 0. } else { bm };
         let score = match mode {
+            Mode::Adaptive => unreachable!("adaptive resolved before scoring"),
             Mode::Bm25 => bm,
             Mode::Semantic => sim,
             Mode::Hybrid => 0.25 * bm / (bm + 3.) + sim.max(0.),
@@ -162,7 +195,10 @@ pub fn rank(
         });
     }
     for (score, bm, sim, index) in ranked.into_iter().take(limit) {
-        let hit = std::mem::take(&mut hits[index]);
+        let mut hit = std::mem::take(&mut hits[index]);
+        if mode == Mode::Semantic && !rerank {
+            hit.cosine = Some(sim);
+        }
         if explain && mode == Mode::Semantic && !rerank {
             eprintln!("{} cosine={sim:.4}", hit.id);
         } else if explain {
@@ -187,6 +223,26 @@ fn top_scores(rows: &mut Vec<Scored>, keep: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adaptive_routes_without_network() {
+        let mut hit = Hit::default();
+        hit.meta.title = "Release notes".into();
+        hit.meta.tags = vec!["API_KEY".into()];
+        let hits = [hit];
+        assert_eq!(adaptive_mode(&hits, "release notes", false), Mode::Bm25);
+        assert_eq!(adaptive_mode(&hits, "API_KEY", false), Mode::Bm25);
+        assert_eq!(adaptive_mode(&hits, "API_KEY", true), Mode::Hybrid);
+        assert_eq!(adaptive_mode(&hits, "release notes", true), Mode::Semantic);
+        assert_eq!(
+            adaptive_mode(&hits, "check deploy.yml", false),
+            Mode::Hybrid
+        );
+        assert_eq!(
+            adaptive_mode(&hits, "How do I deploy?", false),
+            Mode::Semantic
+        );
+    }
+
     #[test]
     fn partial_ranking_preserves_ties() {
         let data: Vec<Scored> = (0..4096)
