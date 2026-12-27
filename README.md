@@ -1,6 +1,6 @@
 # okctx
 
-**English** · [Docs](https://baem1n.github.io/okctx/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki) · [Agent setup](https://baem1n.github.io/okctx/agents.html) · [한국어](README.ko.md) · [Installation](INSTALL.md) · [MIT](LICENSE)
+**English** · [Docs](https://baem1n.dev/okctx/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki) · [Agent setup](https://baem1n.dev/okctx/agents.html) · [한국어](README.ko.md) · [Installation](INSTALL.md) · [MIT](LICENSE)
 
 Find a Markdown document, inspect its headings, and give your coding agent just the section it needs.
 

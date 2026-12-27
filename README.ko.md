@@ -1,6 +1,6 @@
 # okctx
 
-[English](README.md) · **한국어** · [공식 문서](https://baem1n.github.io/okctx/ko/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki/Home-KO) · [에이전트 연동](https://baem1n.github.io/okctx/ko/agents.html) · [설치 가이드](INSTALL.ko.md) · [MIT](LICENSE)
+[English](README.md) · **한국어** · [공식 문서](https://baem1n.dev/okctx/ko/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki/Home-KO) · [에이전트 연동](https://baem1n.dev/okctx/ko/agents.html) · [설치 가이드](INSTALL.ko.md) · [MIT](LICENSE)
 
 **코딩 에이전트가 문서 제목과 목차를 먼저 보고, 필요한 절만 읽도록 돕는 Rust CLI입니다.**
 
