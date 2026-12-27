@@ -87,8 +87,18 @@ impl Encoder {
                 ..Default::default()
             }))
             .map_err(anyhow::Error::from_boxed)?;
+        // The default efficiency policy can select Core ML, which rejects
+        // Gemma's empty text-only audio/video/image feature tensors.
         let session = Session::builder(env)?
-            .with_intra_threads(threads)
+            .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
+            .and_then(|s| {
+                s.with_devices(
+                    env.devices()
+                        .filter(|d| d.ep().ok() == Some("CPUExecutionProvider")),
+                    None,
+                )
+            })
+            .and_then(|s| s.with_intra_threads(threads))
             .and_then(|s| s.with_inter_threads(1))
             .and_then(|s| s.with_intra_op_spinning(false))
             .and_then(|s| s.with_inter_op_spinning(false))
