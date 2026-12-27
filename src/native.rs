@@ -239,9 +239,13 @@ fn write_vector(
     Ok(())
 }
 
-fn add_scores(
+enum Work<'a> {
+    Select(usize, &'a mut std::collections::BTreeSet<usize>),
+    Score(&'a mut [f32], Option<&'a std::collections::BTreeSet<usize>>),
+}
+fn model_pass(
     runtime: &mut Option<ort::environment::Environment>,
-    scores: &mut [f32],
+    work: Work,
     hits: &[Hit],
     query: &str,
     cache: &Path,
@@ -284,7 +288,9 @@ fn add_scores(
     let mut snapshot = None;
     let mut encoder = None;
     let mut misses = 0usize;
+    let mut calls = 0;
     let mut get = |body: &str, title: Option<&str>| -> Result<Vec<f32>> {
+        calls += 1;
         let text = model.input(body, title);
         let key = stamp.clone().update(text.as_bytes()).finalize();
         let slot = if title.is_none() {
@@ -319,16 +325,45 @@ fn add_scores(
         Ok(v)
     };
     let q = get(query, None)?;
-    for (score, h) in scores.iter_mut().zip(hits) {
-        let d = get(&h.meta.description, Some(&h.meta.title))?;
-        *score += q.iter().zip(d).map(|(x, y)| x * y).sum::<f32>();
+    let mut fetch = |i: usize| {
+        let m = &hits[i].meta;
+        get(&m.description, Some(&m.title))
+    };
+    match work {
+        Work::Select(count, set) => {
+            let request = ann::Query {
+                cache,
+                stamp: stamp.finalize(),
+                query: &q,
+                count,
+                refresh,
+                explain,
+            };
+            set.extend(request.search(hits, fetch)?);
+        }
+        Work::Score(scores, selected) => {
+            let mut score = |i: usize| -> Result<()> {
+                let d = fetch(i)?;
+                scores[i] += q.iter().zip(d).map(|(x, y)| x * y).sum::<f32>();
+                Ok(())
+            };
+            if let Some(set) = selected {
+                for &i in set {
+                    score(i)?
+                }
+            } else {
+                for i in 0..hits.len() {
+                    score(i)?
+                }
+            }
+        }
     }
     if explain {
         eprintln!(
             "{} encoded={} reused={} elapsed_ms={}",
             model.name(),
             misses,
-            hits.len() + 1 - misses,
+            calls - misses,
             start.elapsed().as_millis()
         )
     }
@@ -341,27 +376,67 @@ pub fn similarities(
     settings: &Settings,
     refresh: bool,
     explain: bool,
+    limit: usize,
+    lexical: &[f32],
 ) -> Result<Vec<f32>> {
     let models = settings.model.models();
     let mut runtime = None;
     let mut scores = vec![0.; hits.len()];
+    let count = limit.saturating_mul(8).max(64);
+    let mut candidates = std::collections::BTreeSet::new();
+    let mut indexed = !settings.exact
+        && hits.len() >= 512
+        && count < hits.len() / 2
+        && hits.iter().all(|h| h.record.is_some());
+    if indexed {
+        for &model in models {
+            if let Err(e) = model_pass(
+                &mut runtime,
+                Work::Select(count, &mut candidates),
+                hits,
+                query,
+                cache,
+                model,
+                settings,
+                refresh,
+                explain,
+            ) {
+                if explain {
+                    eprintln!("hnsw: exact fallback ({e})")
+                }
+                indexed = false;
+                break;
+            }
+        }
+    }
+    if indexed {
+        if settings.mode == Mode::Hybrid {
+            let mut top: Vec<_> = (0..lexical.len()).filter(|&i| lexical[i] > 0.).collect();
+            top.sort_by(|&i, &j| lexical[j].total_cmp(&lexical[i]));
+            candidates.extend(top.into_iter().take(count));
+        }
+        if explain {
+            eprintln!("vector candidates={}/{}", candidates.len(), hits.len())
+        }
+    } else if explain {
+        eprintln!("vector exact={}", hits.len())
+    }
     for &model in models {
-        // Each pass drops its tokenizer and ONNX session before the next pass.
-        add_scores(
+        model_pass(
             &mut runtime,
-            &mut scores,
+            Work::Score(&mut scores, indexed.then_some(&candidates)),
             hits,
             query,
             cache,
             model,
             settings,
-            refresh,
+            refresh && !indexed,
             explain,
         )
         .with_context(|| format!("{} inference", model.name()))?;
     }
     for s in &mut scores {
-        *s /= models.len() as f32
+        *s /= models.len() as f32;
     }
     Ok(scores)
 }

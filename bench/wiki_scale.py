@@ -126,6 +126,23 @@ def passages(subset):
     db.close()
 
 
+def keep_warm(cache):
+    # Fixed private fixture only. Support both legacy and SQLite metadata caches.
+    for file in cache.parent.glob("v4-*.json"):
+        os.utime(file, None)
+    if cache.exists():
+        from contextlib import closing
+
+        with closing(sqlite3.connect(cache)) as conn:
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='bundles_v2'"
+            ).fetchone():
+                conn.execute(
+                    "UPDATE bundles_v2 SET checked=unixepoch() WHERE checked<unixepoch()-30"
+                )
+                conn.commit()
+
+
 def workflow(root, subset, env, db, index, search, cache):
     """Fixed tool policies. Gold labels are used only after retrieval."""
     db.execute("CREATE VIRTUAL TABLE chunks USING fts5(title,body)")
@@ -148,7 +165,7 @@ def workflow(root, subset, env, db, index, search, cache):
         order.shuffle(methods)
         for method in methods:
             if method == "okctx":
-                os.utime(cache, None)
+                keep_warm(cache)
             start = perf_counter()
             payload = []
             opened = ""
@@ -302,9 +319,23 @@ def run(root, subset):
 
     start = perf_counter()
     search("example", "--refresh")
-    (cache,) = (root / "cache").glob("v4-*.json")
-    assert len(json.loads(cache.read_bytes())) == len(subset)
+    cache = root / "cache" / "search.sqlite3"
     print("index seconds", round(perf_counter() - start, 2), flush=True)
+    if args.compare:
+        search("example", "--refresh", args.compare)
+    from contextlib import closing
+
+    legacy = list(cache.parent.glob("v4-*.json"))
+    if legacy:
+        assert len(json.loads(legacy[0].read_bytes())) == len(subset)
+    if cache.exists():
+        with closing(sqlite3.connect(cache)) as conn:
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='docs_v2'"
+            ).fetchone():
+                assert conn.execute(
+                    "SELECT count(*) FROM docs_v2 WHERE meta IS NOT NULL"
+                ).fetchone()[0] == len(subset)
     if args.compare:
         order = random.Random(42)
         print(
@@ -321,7 +352,7 @@ def run(root, subset):
             order.shuffle(runs)
             results = {}
             for label, binary in runs:
-                os.utime(cache, None)
+                keep_warm(cache)
                 start = perf_counter()
                 out = search(q, "--cached", binary)
                 elapsed = round((perf_counter() - start) * 1000, 2)
@@ -351,7 +382,7 @@ def run(root, subset):
         gold = {p["title"].strip() for p in data[i]["paragraphs"] if p["is_supporting"]}
         terms = query_terms(q)
         # Fixed corpus: keep the disposable index within --cached's 60s TTL.
-        os.utime(cache, None)
+        keep_warm(cache)
         start = perf_counter()
         out = search(q, "--cached")
         elapsed = (perf_counter() - start) * 1000

@@ -37,4 +37,4 @@ okctx agent --help
 
 Without overrides, the CLI reads the previous ~/.config/okctx/settings.json until the new settings file exists. If the new model folder is absent, previously installed weights under ~/.cache/okctx are reused. Run okctx paths to check the active locations.
 
-For 256 or more documents in scope, cache/search.sqlite3 stores BM25 postings keyed by ordered search metadata. The same database caches embeddings per model. Rust computes exact dot products. Use --refresh to pick up Markdown edits immediately.
+The cache/search.sqlite3 database holds per-bundle metadata, term frequencies, embeddings and HNSW graphs. Regular search detects additions, edits and deletions using file size and modification time. Use --refresh for edits that preserve both. The context command and search --cached can skip file checks for up to 60 seconds.

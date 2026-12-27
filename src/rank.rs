@@ -96,13 +96,24 @@ pub fn rank(
     let terms: BTreeSet<_> = tokens(query).into_iter().collect();
     ensure!(!terms.is_empty(), "no searchable terms");
     let mut mode = settings.mode;
+    let mut scores = if mode == Mode::Semantic {
+        vec![0.; hits.len()]
+    } else {
+        postings::scores(&hits, &terms, cache, explain).unwrap_or_else(|| scan(&hits, &terms))
+    };
     let sims = if mode == Mode::Bm25 {
         vec![0.; hits.len()]
     } else {
-        match native::similarities(&hits, query, cache, settings, refresh, explain) {
+        match native::similarities(
+            &hits, query, cache, settings, refresh, explain, limit, &scores,
+        ) {
             Ok(v) => v,
             Err(e) if auto => {
                 eprintln!("Embedding unavailable ({e}), using BM25");
+                if mode == Mode::Semantic {
+                    scores = postings::scores(&hits, &terms, cache, explain)
+                        .unwrap_or_else(|| scan(&hits, &terms));
+                }
                 mode = Mode::Bm25;
                 vec![0.; hits.len()]
             }
@@ -120,14 +131,9 @@ pub fn rank(
         }
         return Ok(result);
     }
-    let scores = if mode == Mode::Semantic {
-        vec![0.; hits.len()]
-    } else {
-        postings::scores(&hits, &terms, cache, refresh, explain)
-            .unwrap_or_else(|| scan(&hits, &terms))
-    };
     let mut ranked = vec![];
     for ((hit, sim), bm) in hits.into_iter().zip(sims).zip(scores) {
+        let bm = if mode == Mode::Semantic { 0. } else { bm };
         let score = match mode {
             Mode::Bm25 => bm,
             Mode::Semantic => sim,

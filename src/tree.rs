@@ -44,15 +44,13 @@ pub fn collect(
         }
         ensure!(root.is_dir(), "invalid bundle");
         found = true;
-        for (key, e) in index(&root, refresh, cached, cache)? {
-            let id = format!("{prefix}:{key}");
-            if branch.as_ref().is_some_and(|b| !id.starts_with(b)) {
-                continue;
-            }
-            if let Some(meta) = e.meta {
-                hits.push(Hit { id, meta })
-            }
-        }
+        let under = branch
+            .as_deref()
+            .and_then(|key| key.split_once(':'))
+            .map_or("", |v| v.1);
+        hits.extend(catalog::collect(
+            &root, cache, cached, refresh, prefix, under,
+        )?);
     }
     if !found {
         eprintln!("No bundle found. Run okctx paths.")

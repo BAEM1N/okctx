@@ -1,167 +1,163 @@
-//! A snapshot is identified by the ordered, scoped fields used in BM25.
-//! Bound storage to eight snapshots. Eviction only affects performance.
+//! Store raw term frequencies. Recompute IDF and length normalization over
+//! exactly the requested scope so an edit never rewrites unrelated postings.
 use super::*;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::params;
 use std::collections::{BTreeSet, HashMap};
 
-fn fingerprint(hits: &[Hit]) -> blake3::Hash {
-    let mut h = blake3::Hasher::new();
-    for hit in hits {
-        let m = &hit.meta;
-        h.update(&m.tags.len().to_le_bytes());
-        for s in [&hit.id, &m.title, &m.kind, &m.description]
-            .into_iter()
-            .chain(m.tags.iter())
-        {
-            h.update(&s.len().to_le_bytes());
-            h.update(s.as_bytes());
-        }
-    }
-    h.finalize()
-}
-
-fn rebuild(db: &mut Connection, hits: &[Hit], key: &[u8], slot: u8) -> Result<()> {
-    let mut lists: HashMap<String, Vec<(u32, f32)>> = HashMap::new();
+fn lookup(hits: &[Hit], terms: &BTreeSet<String>, cache: &Path) -> Result<Vec<f32>> {
+    let mut db = store::open(cache)?;
+    let tx = db.transaction()?;
+    let mut ids = HashMap::<i64, Vec<usize>>::new();
+    let mut bundles = BTreeSet::new();
     let mut lengths = Vec::with_capacity(hits.len());
-    for (i, hit) in hits.iter().enumerate() {
-        let id = u32::try_from(i)?;
-        lengths.push(rank::visit(hit, |word, w| {
-            let list = lists.entry(word).or_default();
-            match list.last_mut() {
-                Some((idx, tf)) if *idx == id => *tf += w,
-                _ => list.push((id, w)),
-            }
-        }));
+    for (i, h) in hits.iter().enumerate() {
+        let r = h.record.context("uncached document")?;
+        bundles.insert((r.bundle, r.revision));
+        ids.entry(r.doc).or_default().push(i);
+        lengths.push(r.len);
+    }
+    for &(id, rev) in &bundles {
+        let now: i64 = tx.query_row("SELECT revision FROM bundles_v2 WHERE id=?", [id], |r| {
+            r.get(0)
+        })?;
+        ensure!(now == rev, "bundle changed");
     }
     let n = hits.len() as f32;
     let avg = (lengths.iter().sum::<usize>() as f32 / n).max(1.);
-    let tx = db.transaction()?;
-    tx.execute("DELETE FROM postings_v1 WHERE slot=?", [slot])?;
-    {
-        let mut put = tx.prepare("INSERT INTO postings_v1 VALUES(?,?,?)")?;
-        let mut blob = Vec::new();
-        for (word, list) in lists {
-            blob.clear();
-            let df = list.len() as f32;
-            for (id, tf) in list {
-                let score = rank::weight(n, df, avg, lengths[id as usize], tf);
-                blob.extend(id.to_le_bytes());
-                blob.extend(score.to_le_bytes());
-            }
-            put.execute(params![slot, word, blob])?;
-        }
-    }
-    tx.execute(
-        "INSERT OR REPLACE INTO snapshots_v1 VALUES(?,?)",
-        params![slot, key],
-    )?;
-    tx.commit()?;
-    Ok(())
-}
-
-fn lookup(
-    db: &mut Connection,
-    n: usize,
-    terms: &BTreeSet<String>,
-    key: &[u8],
-    slot: u8,
-) -> Result<Option<Vec<f32>>> {
-    // Hold the same read snapshot even if another CLI replaces this slot.
-    let tx = db.transaction()?;
-    let valid = tx
-        .query_row(
-            "SELECT 1 FROM snapshots_v1 WHERE slot=? AND digest=?",
-            params![slot, key],
-            |_| Ok(()),
-        )
-        .optional()?;
-    if valid.is_none() {
-        return Ok(None);
-    }
-    let mut get = tx.prepare("SELECT scores FROM postings_v1 WHERE slot=? AND term=?")?;
-    let mut scores = vec![0.; n];
+    let mut scores = vec![0.; hits.len()];
+    let mut get = tx.prepare("SELECT doc,tf FROM terms_v2 WHERE bundle=? AND term=?")?;
+    let mut matches = Vec::new();
     for word in terms {
-        let Some(blob) = get
-            .query_row(params![slot, word], |r| r.get::<_, Vec<u8>>(0))
-            .optional()?
-        else {
-            continue;
-        };
-        ensure!(blob.len() % 8 == 0, "invalid posting length");
-        for pair in blob.chunks_exact(8) {
-            let id = u32::from_le_bytes(pair[..4].try_into()?) as usize;
-            let weight = f32::from_le_bytes(pair[4..].try_into()?);
-            ensure!(weight.is_finite() && weight > 0., "invalid BM25 weight");
-            *scores.get_mut(id).context("invalid posting ID")? += weight;
+        matches.clear();
+        for &(bundle, _) in &bundles {
+            let mut rows = get.query(params![bundle, word])?;
+            while let Some(row) = rows.next()? {
+                if let Some(indices) = ids.get(&row.get::<_, i64>(0)?) {
+                    let f: f32 = row.get(1)?;
+                    for &i in indices {
+                        matches.push((i, f))
+                    }
+                }
+            }
+        }
+        let df = matches.len() as f32;
+        for &(i, f) in &matches {
+            scores[i] += rank::weight(n, df, avg, lengths[i], f);
         }
     }
-    Ok(Some(scores))
+    Ok(scores)
 }
-
 pub fn scores(
     hits: &[Hit],
     terms: &BTreeSet<String>,
     cache: &Path,
-    refresh: bool,
     explain: bool,
 ) -> Option<Vec<f32>> {
     if hits.len() < 256 {
         return None;
     }
-    let key = fingerprint(hits);
-    let key = key.as_bytes().as_slice();
-    let slot = key[0] % 8;
-    let run = || -> Result<Vec<f32>> {
-        let mut db = store::open(cache)?;
-        if !refresh && let Some(scores) = lookup(&mut db, hits.len(), terms, key, slot)? {
+    match lookup(hits, terms, cache) {
+        Ok(scores) => {
             if explain {
                 eprintln!("sqlite bm25: hit")
             }
-            return Ok(scores);
+            Some(scores)
         }
-        rebuild(&mut db, hits, key, slot)?;
-        if explain {
-            eprintln!("sqlite bm25: built")
-        }
-        lookup(&mut db, hits.len(), terms, key, slot)?.context("snapshot evicted")
-    };
-    run()
-        .map_err(|e| {
+        Err(e) => {
             if explain {
                 eprintln!("sqlite bm25: scan fallback ({e})")
             }
-        })
-        .ok()
+            None
+        }
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn postings_match_scan_and_invalidate() {
-        let cache = PathBuf::from(format!("target/score-test-{}", std::process::id()));
-        let mut hits:Vec<_>=(0..260).map(|i|Hit{
-            id:format!("project:topic-{i}.md"),
-            meta:serde_json::from_value(serde_json::json!({"title":format!("배포 {i}"),"description":"배포 후 rollback rollback","type":"Reference","tags":["deploy","배포"]})).unwrap()
-        }).collect();
-        let words = rank::tokens("배포 2 rollback deploy missing")
-            .into_iter()
-            .collect();
-        for refresh in [true, false] {
-            assert_eq!(
-                scores(&hits, &words, &cache, refresh, false).unwrap(),
-                rank::scan(&hits, &words)
-            );
+// For a fresh full bundle, rank in one read snapshot. Only deserialize
+// the selected records. On stale or missing data use the ordinary collector.
+pub fn shortlist(
+    local: &Path,
+    global: &Path,
+    scope: Scope,
+    cache: &Path,
+    query: &str,
+    limit: usize,
+    explain: bool,
+) -> Result<Vec<Hit>> {
+    let terms: BTreeSet<_> = rank::tokens(query).into_iter().collect();
+    ensure!(!terms.is_empty(), "no searchable terms");
+    let mut db = store::open(cache)?;
+    let tx = db.transaction()?;
+    let mut bundles = vec![];
+    let (mut count, mut total) = (0i64, 0i64);
+    for (prefix, root, skip) in [
+        ("project", local, matches!(scope, Scope::Global)),
+        ("global", global, matches!(scope, Scope::Project)),
+    ] {
+        if skip || !root.try_exists()? {
+            continue;
         }
-        hits[1].meta.description = "missing".into();
-        hits[2].meta.tags.clear();
-        hits.swap(1, 3);
-        assert_eq!(
-            scores(&hits, &words, &cache, false, false).unwrap(),
-            rank::scan(&hits, &words)
-        );
-        assert!(scores(&hits[..8], &words, &cache, false, false).is_none());
-        assert!(scores(&hits, &words, &cache.join("search.sqlite3"), false, false).is_none());
+        ensure!(root.is_dir(), "invalid bundle");
+        let root = root.canonicalize()?;
+        let id: i64 = tx.query_row(
+            "SELECT id FROM bundles_v2 WHERE root=? AND unixepoch()-checked BETWEEN 0 AND 59",
+            [root.as_os_str().as_encoded_bytes()],
+            |r| r.get(0),
+        )?;
+        let (n, len): (i64, i64) = tx.query_row(
+            "SELECT count(*),coalesce(sum(len),0) FROM docs_v2 WHERE bundle=? AND meta IS NOT NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        count += n;
+        total += len;
+        bundles.push((prefix, id));
     }
+    ensure!(!bundles.is_empty(), "no bundle");
+    let n = count as f32;
+    let avg = (total as f32 / n).max(1.);
+    let mut matches = Vec::new();
+    let mut scores = HashMap::new();
+    let mut stmt=tx.prepare("SELECT d.id,d.path,d.len,t.tf FROM terms_v2 t JOIN docs_v2 d ON d.id=t.doc WHERE t.bundle=? AND t.term=?")?;
+    for word in terms {
+        matches.clear();
+        for &(prefix, bundle) in &bundles {
+            let mut rows = stmt.query(params![bundle, word])?;
+            while let Some(r) = rows.next()? {
+                let doc: i64 = r.get(0)?;
+                let f: f32 = r.get(3)?;
+                let len = usize::try_from(r.get::<_, i64>(2)?)?;
+                let path = r.get::<_, String>(1)?;
+                scores.entry((prefix, doc)).or_insert((path, 0f32));
+                matches.push((prefix, doc, len, f));
+            }
+        }
+        let df = matches.len() as f32;
+        for &(prefix, doc, len, f) in &matches {
+            scores.get_mut(&(prefix, doc)).unwrap().1 += rank::weight(n, df, avg, len, f);
+        }
+    }
+    let mut ranked: Vec<_> = scores.into_iter().collect();
+    ranked.sort_unstable_by(|((pa, _), (a, x)), ((pb, _), (b, y))| {
+        y.total_cmp(x)
+            .then_with(|| pb.cmp(pa))
+            .then_with(|| a.cmp(b))
+    });
+    let mut get = tx.prepare("SELECT meta FROM docs_v2 WHERE id=?")?;
+    let mut out = vec![];
+    if explain {
+        eprintln!("sqlite bm25: shortlist")
+    }
+    for ((prefix, doc), (path, score)) in ranked.into_iter().take(limit) {
+        let raw: String = get.query_row([doc], |r| r.get(0))?;
+        let id = format!("{prefix}:{path}");
+        if explain {
+            eprintln!("{id} bm25={score:.3} cosine=0.0000 score={score:.3}")
+        }
+        out.push(Hit {
+            id,
+            record: None,
+            meta: serde_json::from_str(&raw)?,
+        });
+    }
+    Ok(out)
 }

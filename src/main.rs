@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fs,
-    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     time::SystemTime,
 };
-use walkdir::WalkDir;
 mod agent;
+mod ann;
+mod catalog;
 mod decision;
 mod grep;
 mod harness;
@@ -23,6 +23,8 @@ mod tree;
 use native::Backend;
 #[derive(Serialize, Deserialize, Clone)]
 struct Settings {
+    #[serde(skip)]
+    exact: bool,
     #[serde(default)]
     embeddings_disabled: bool,
     #[serde(default)]
@@ -45,6 +47,7 @@ impl Settings {
             Ok(raw) => serde_json::from_slice(&raw).with_context(|| path.display().to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self {
                 embeddings_disabled: false,
+                exact: false,
                 routing: Default::default(),
                 mode: Mode::Bm25,
                 model: Backend::Gemma,
@@ -172,6 +175,9 @@ enum Cmd {
         routing: decision::Options,
         #[arg(long)]
         compact: bool,
+        /// Score every vector instead of using HNSW candidates
+        #[arg(long)]
+        exact: bool,
         #[arg(long)]
         under: Option<String>,
         #[arg(long, value_enum)]
@@ -333,102 +339,12 @@ fn parse<'a>(s: &'a str, name: &str) -> Result<Option<(Meta, &'a str)>> {
     }
     anyhow::bail!("unclosed frontmatter")
 }
-#[derive(Serialize, Deserialize)]
-struct Entry {
-    modified: SystemTime,
-    size: u64,
-    meta: Option<Meta>,
-}
-type Index = BTreeMap<String, Entry>;
 fn eligible(p: &Path) -> bool {
     p.extension().is_some_and(|x| x == "md")
         && !matches!(
             p.file_name().and_then(|x| x.to_str()),
             Some("log.md" | "index.md")
         )
-}
-fn index(root: &Path, refresh: bool, cached: bool, cache: &Path) -> Result<Index> {
-    let root = root.canonicalize()?;
-    let mut hash = DefaultHasher::new();
-    root.hash(&mut hash);
-    let file = cache.join(format!("v4-{:x}.json", hash.finish()));
-    let mut old: Index = if refresh {
-        None
-    } else {
-        fs::read(&file)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-    }
-    .unwrap_or_default();
-    if cached
-        && !old.is_empty()
-        && file
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age.as_secs() < 60)
-    {
-        return Ok(old);
-    }
-    let mut next = Index::new();
-    let mut changed = false;
-    for item in WalkDir::new(&root)
-        .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
-    {
-        let e = item?;
-        if !e.file_type().is_file() || !eligible(e.path()) {
-            continue;
-        }
-        let path = e.path();
-        let key = path
-            .strip_prefix(&root)?
-            .to_str()
-            .context("non-UTF8 path")?
-            .replace('\\', "/");
-        let m = e.metadata()?;
-        let modified = m.modified()?;
-        let size = m.len();
-        let entry = if let Some(hit) = old
-            .remove(&key)
-            .filter(|h| h.modified == modified && h.size == size)
-        {
-            hit
-        } else {
-            changed = true;
-            if !path.canonicalize()?.starts_with(&root) {
-                continue;
-            }
-            let s = fs::read_to_string(path).with_context(|| key.clone())?;
-            let meta = match parse(&s, &key) {
-                Ok(doc) => doc.map(|x| x.0),
-                Err(_) => {
-                    eprintln!("invalid YAML: {key}");
-                    continue;
-                }
-            };
-            Entry {
-                modified,
-                size,
-                meta,
-            }
-        };
-        next.insert(key, entry);
-    }
-    if cached || changed || !old.is_empty() {
-        let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-        if let Err(err) = (|| -> Result<()> {
-            fs::create_dir_all(cache)?;
-            fs::write(&tmp, serde_json::to_vec(&next)?)?;
-            fs::rename(&tmp, &file)?;
-            Ok(())
-        })() {
-            eprintln!("cache: {err}");
-            let _ = fs::remove_file(tmp);
-        }
-    }
-    Ok(next)
 }
 fn project() -> Result<PathBuf> {
     let cwd = env::current_dir()?;
@@ -477,6 +393,8 @@ fn sections(body: &str) -> Vec<(usize, usize, &str)> {
 
 #[derive(Serialize)]
 struct Hit {
+    #[serde(skip)]
+    record: Option<catalog::Record>,
     id: String,
     #[serde(flatten)]
     meta: Meta,
@@ -649,43 +567,64 @@ fn main() -> Result<()> {
             threads,
             explain,
             compact,
+            exact,
             under,
             routing,
         } => {
-            let settings = Settings::resolve(&home, mode, model, threads, routing, false)?;
+            let mut settings = Settings::resolve(&home, mode, model, threads, routing, false)?;
+            settings.exact = exact;
             ensure!(!query.trim().is_empty(), "empty query");
-            let hits = tree::collect(
-                local,
-                global,
-                scope,
-                under.as_deref(),
-                &cache,
-                cached,
-                refresh,
-            )?;
-            if hits.is_empty() || limit == Some(0) {
-                if compact {
-                    println!("[]")
-                }
+            let direct = if cached
+                && !refresh
+                && under.is_none()
+                && !rerank
+                && settings.mode == Mode::Bm25
+                && (mode.is_some() || settings.routing.provider == decision::Provider::Off)
+            {
+                postings::shortlist(
+                    &local,
+                    &global,
+                    scope,
+                    &cache,
+                    &query,
+                    limit.unwrap_or(5),
+                    explain,
+                )
+                .ok()
             } else {
-                let (results, _) = retrieve(
+                None
+            };
+            let results = if let Some(hits) = direct {
+                hits
+            } else {
+                let hits = tree::collect(
+                    local,
+                    global,
+                    scope,
+                    under.as_deref(),
+                    &cache,
+                    cached,
+                    refresh,
+                )?;
+                retrieve(
                     hits, &query, &cache, settings, mode, explain, limit, refresh, rrf, rerank,
                     false,
-                )?;
-                if compact {
-                    println!(
-                        "{}",
-                        serde_json::to_string(
-                            &results
-                                .iter()
-                                .map(|h| (&h.id, &h.meta.title))
-                                .collect::<Vec<_>>()
-                        )?
-                    );
-                } else {
-                    for h in results {
-                        println!("{}", serde_json::to_string(&h)?);
-                    }
+                )?
+                .0
+            };
+            if compact {
+                println!(
+                    "{}",
+                    serde_json::to_string(
+                        &results
+                            .iter()
+                            .map(|h| (&h.id, &h.meta.title))
+                            .collect::<Vec<_>>()
+                    )?
+                );
+            } else {
+                for h in results {
+                    println!("{}", serde_json::to_string(&h)?);
                 }
             }
         }

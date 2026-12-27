@@ -21,6 +21,9 @@ pub struct Request {
     /// Resolve a unique title and heading locally, or follow a confident single-document decision
     #[arg(long, conflicts_with_all=["section","summary"])]
     focus: bool,
+    /// Score all vectors and bypass HNSW
+    #[arg(long)]
+    exact: bool,
     /// Read a numbered section of a scoped document
     #[arg(long)]
     section: Option<usize>,
@@ -273,7 +276,11 @@ pub fn run(
                 return emit(
                     &r,
                     "summary",
-                    vec![summary(&Hit { id: q.into(), meta })],
+                    vec![summary(&Hit {
+                        id: q.into(),
+                        meta,
+                        record: None,
+                    })],
                     None,
                 );
             }
@@ -349,6 +356,38 @@ pub fn run(
         );
         branch = Some(q);
     }
+    let search_settings = if via == Via::Search {
+        let mut settings = Settings::resolve(
+            home,
+            r.mode,
+            None,
+            None,
+            std::mem::take(&mut r.routing),
+            false,
+        )?;
+        settings.exact = r.exact;
+        if !r.focus
+            && !r.rerank
+            && !r.refresh
+            && branch.is_none()
+            && settings.mode == Mode::Bm25
+            && (r.mode.is_some() || settings.routing.provider == decision::Provider::Off)
+            && let Ok(found) = postings::shortlist(
+                &local,
+                &global,
+                r.scope,
+                cache,
+                q,
+                limit.unwrap_or(5),
+                r.explain,
+            )
+        {
+            return emit_hits(&r, &found);
+        }
+        Some(settings)
+    } else {
+        None
+    };
     let mut hits = tree::collect(
         local.clone(),
         global.clone(),
@@ -386,14 +425,7 @@ pub fn run(
             .collect();
         return emit(&r, "tree", rows, None);
     }
-    let settings = Settings::resolve(
-        home,
-        r.mode,
-        None,
-        None,
-        std::mem::take(&mut r.routing),
-        false,
-    )?;
+    let settings = search_settings.unwrap();
     let q = q.to_owned();
     if r.focus
         && !decision::comparison(&q)
@@ -422,6 +454,9 @@ pub fn run(
     {
         return Ok(());
     }
+    emit_hits(&r, &found)
+}
+fn emit_hits(r: &Request, found: &[Hit]) -> Result<()> {
     let rows = found
         .iter()
         .map(|h| {
@@ -432,5 +467,5 @@ pub fn run(
             }
         })
         .collect();
-    emit(&r, if r.summary { "summary" } else { "search" }, rows, None)
+    emit(r, if r.summary { "summary" } else { "search" }, rows, None)
 }

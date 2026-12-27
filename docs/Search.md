@@ -23,3 +23,14 @@ okctx search "check a rollout" --scope project --mode hybrid --rrf --rerank --ex
 ## Compare fairly
 
 Embeddings represent title and description. Keep queries and scope fixed, compare the first relevant rank and separate cold and warm timings. Look for `encoded` and `reused` in stderr. Hybrid normally blends scores. RRF combines ranks with k=60. Reranking uses title and tag rules on up to 32 candidates. A second model can increase latency. To return to keyword defaults, run `okctx setup --yes --embedding off --decision off`. Downloaded files remain.
+
+## Hierarchical vector retrieval
+
+For scopes of at least 512 documents, HNSW selects up to the larger of 64 and eight times the result limit per model. When this reaches half the scope, the CLI scores every vector. Candidate selection uses an 8-bit graph. Final scores use original 32-bit vectors. Hybrid mode adds top BM25 candidates and two-model retrieval takes the union of both graphs.
+
+Building the graph costs time on the first run. Subsequent queries replace changed entries. A forced refresh or more than 25% membership churn (insertions plus removals relative to the current count) rebuilds the graph. If the graph is unavailable, the CLI falls back to an exact scan. Approximate search can miss relevant items. Compare with --exact on the same query.
+
+```sh
+okctx search deploy --mode hybrid --limit 8 --explain
+okctx search deploy --mode hybrid --limit 8 --explain --exact
+```
