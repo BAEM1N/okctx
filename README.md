@@ -33,22 +33,21 @@ Each outline row is `[section number, heading level, title]`. If you already kno
 
 ## Wiki scale benchmark
 
-**The wiki grew 4.9×. The median okctx shortlist stayed at 124 tokens.** We searched both wikis with the same 300 English MuSiQue questions. Each cell shows median tokens delivered per question.
+We measured **time from query to returned text** on the same 300 English MuSiQue questions using fixed tool calls. A hit requires at least one annotated supporting paragraph in the response. Medians include misses.
 
-| What the agent receives | 3,593 pages | 17,629 pages |
-|---|---:|---:|
-| Every page ID and title | 52,322 | 259,411 |
-| Up to 8 FTS5 IDs and titles (full-text search) | 120.5 | 122 |
-| Up to 8 FTS5 paragraphs | 969 | 940.5 |
-| Up to 8 okctx IDs and titles | 124 | 124 |
-| Shortlist + first page | 304.5 | 306.5 |
-| Shortlist + all candidate pages | 1,850 | 1,758 |
+| Tool sequence | Hits (3,593 pages) | Tokens | ms | Hits (17,629 pages) | Tokens | ms |
+|---|---:|---:|---:|---:|---:|---:|
+| rg + read | 13 | 265 | 66.41 | 2 | 253 | 69.59 |
+| FTS5 + read | 187 | 229 | 33.59 | 172 | 221.5 | 38.19 |
+| okctx + read | 203 | 219 | 131.47 | 194 | 222.5 | 433 |
+| FTS5 · 1 paragraph | 193 | 100 | 1.75 | 186 | 102 | 5.59 |
+| FTS5 · 8 paragraphs | 270 | 969 | 2.16 | 265 | 940.5 | 6.14 |
 
-The okctx shortlist included at least one supporting title for **263/300** questions on the smaller wiki and **252/300** on the larger one. Median cached CLI time rose from 97 to 392 ms.
+**The shortlist is only the first step.** The median okctx shortlist was 124 tokens at both sizes. Including the first page brought the medians to 219 and 222.5 tokens.
 
-On the larger wiki, ripgrep in title order found a supporting title in the first eight results for 23 questions, full-text FTS5 for 255 and FTS5 paragraph search for 271. okctx found **all** required titles for 22 questions.
+On the larger wiki, okctx and full-text FTS5 opened the same supporting page for **144 questions**. Median costs on this subset were **213.5 tokens and 420.13 ms** for okctx and **210.5 tokens and 37.02 ms** for FTS5. Across all 300 questions, okctx returned every required paragraph once. Eight-passage FTS5 did so 31 times.
 
-Limiting FTS5 to a shortlist also kept its output small. Both shortlists need a follow-up read to verify evidence. The last two rows estimate that cost using the original Markdown. [Retrieval quality, timing and reproduction steps](RELATED.md)
+The first three methods list up to eight candidates and open the first with `okctx read`. The last two return paragraphs directly. Tokens and times are medians. SQLite FTS5 ran in memory. CLI times include startup. Model latency, total conversation tokens and answer accuracy are outside this test. [Paired results and reproduction steps](RELATED.md)
 
 <details>
 <summary>Korean and English keyword search and CPU embeddings</summary>

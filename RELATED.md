@@ -26,6 +26,56 @@ For the data format, see the [Open Knowledge Format specification](https://githu
 
 [MuSiQue-Ans dev v1.0](https://huggingface.co/datasets/dgslibisey/MuSiQue/tree/main) · [Scripts and per-question measurements](https://github.com/BAEM1N/okctx/tree/main/bench)
 
+### From query to returned text · 검색부터 본문 반환까지
+
+We replayed five fixed retrieval policies for the **same 300 MuSiQue questions** at both wiki sizes. Each policy ran once per question. We shuffled their order for each question (seed 42). All 300 attempts count toward the medians, including misses. This tests the tool layer of an agent, with no language model in the loop.
+
+두 위키에 같은 300문항을 사용했습니다. 문항마다 다섯 가지 절차의 순서를 무작위로 섞고 각각 한 번씩 실행했습니다. 실패한 검색도 토큰과 시간 집계에 포함했습니다. 모델 없이 에이전트의 도구 호출만 고정된 순서로 재현했습니다.
+
+| Pages | Policy | Any | All | Tokens P50 | Tokens P95 | ms P50 | ms P95 |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 3,593 | rg + read | 13 | 0 | 265 | 596 | 66.41 | 76.3 |
+| 3,593 | FTS5 + read | 187 | 1 | 229 | 1,411 | 33.59 | 38.18 |
+| 3,593 | okctx + read | 203 | 1 | 219 | 558 | 131.47 | 151.17 |
+| 3,593 | FTS5 × 1 | 193 | 0 | 100 | 218 | 1.75 | 4.66 |
+| 3,593 | FTS5 × 8 | 270 | 35 | 969 | 1,501 | 2.16 | 5.25 |
+| 17,629 | rg + read | 2 | 0 | 253 | 788 | 69.59 | 79.35 |
+| 17,629 | FTS5 + read | 172 | 0 | 221.5 | 716 | 38.19 | 46.69 |
+| 17,629 | okctx + read | 194 | 1 | 222.5 | 523 | 433 | 469.92 |
+| 17,629 | FTS5 × 1 | 186 | 0 | 102 | 218 | 5.59 | 14.06 |
+| 17,629 | FTS5 × 8 | 265 | 31 | 940.5 | 1,435 | 6.14 | 14.84 |
+
+- **Any / All** count questions where the returned text contained at least one / every gold (title, paragraph) pair. A title in the shortlist earns no credit. A new query starts from scratch for each method. No gold labels guide selection.
+- **Tokens** sum the actual replies to the caller, counting each reply separately. **ms** runs from dispatch through the final decoded response, including subprocess startup and page selection. The timer excludes dataset preparation, index builds, token counting and scoring. P50 is the median. P95 is the 285th smallest of 300 values.
+- **Search + read** retrieves up to eight ID/title pairs and opens rank one with the same `okctx read` command for every method. It returns the body without frontmatter. A miss with no candidates stops at search. These generated pages have one heading, so the test does not assess section selection.
+- **FTS5 paragraphs** returns one or eight title/paragraph pairs directly. SQLite runs in-process on an in-memory database. rg and okctx start CLI processes. These are workflow timings under different startup costs. They do not isolate ranking speed.
+- The policy uses the same tokenizer, question sample, query preprocessing and warm-index convention described below. Token counts exclude instructions, tool inputs, conversation history, reasoning and generated answers. No model or network latency is included. Single-run timings are machine-specific.
+
+정답 문서의 제목과 주석에 지정된 근거 문단이 함께 반환된 경우만 적중으로 판정합니다. Any는 하나 이상, All은 모두 찾은 문항 수입니다. 제목만 맞으면 점수를 주지 않습니다. 토큰은 실제 응답별 토큰 수를 합산했습니다. 시간은 검색 요청부터 마지막 응답을 디코딩할 때까지 측정했습니다. P50은 중앙값, P95는 300개를 오름차순으로 정렬한 285번째 값입니다.
+
+검색 후 읽는 세 방식은 최대 8개 후보 중 첫 페이지를 동일한 `okctx read` 명령으로 엽니다. 제목이 하나뿐인 문서이므로 절 선택 효과는 측정하지 않았습니다. FTS5 문단 검색은 문단을 바로 돌려줍니다. SQLite는 프로세스 내 메모리에서 동작하고 CLI에는 프로세스 시작 비용이 포함됩니다. 도구별 실행 조건이 달라 순위 알고리즘의 속도를 직접 비교할 수 없습니다.
+
+입력 지침, 대화 기록, 모델 추론과 답변, 네트워크 지연은 측정 범위 밖입니다. 색인 생성, 토큰 계산, 채점 시간도 제외했습니다. 시간은 한 Windows 환경에서 한 번 측정한 결과입니다.
+
+#### Paired checks · 같은 질문끼리 비교
+
+| Pages | okctx + read vs | Both hit | Tokens P50 (okctx / other) | ms P50 (okctx / other) |
+|---:|---|---:|---:|---:|
+| 3,593 | FTS5 + read | 147 | 210 / 210 | 128.99 / 32.91 |
+| 3,593 | FTS5 × 1 | 156 | 207 / 90.5 | 129.96 / 1.52 |
+| 3,593 | FTS5 × 8 | 196 | 216.5 / 954 | 130.63 / 2.08 |
+| 3,593 | rg + read | 13 | 264 / 276 | 129.38 / 67.48 |
+| 17,629 | FTS5 + read | 144 | 213.5 / 210.5 | 420.13 / 37.02 |
+| 17,629 | FTS5 × 1 | 149 | 212 / 90 | 421.2 / 4.77 |
+| 17,629 | FTS5 × 8 | 185 | 217 / 907 | 426.75 / 5.41 |
+| 17,629 | rg + read | 2 | 203 / 206.5 | 389.74 / 67.73 |
+
+For each comparison we kept only questions where **both policies returned evidence**. The FTS5 + read comparison also requires the same opened page. The two medians use identical question IDs within each row. Different rows can cover different subsets. This diagnostic complements the full sample, where failed attempts still count.
+
+두 방식 모두 실제 근거를 반환한 질문만 골랐습니다. FTS5 + read 비교에서는 같은 문서를 열었는지도 확인했습니다. 행 안의 두 중앙값은 동일한 질문에서 계산했으며, 행마다 대상 질문이 달라집니다. 전체 결과를 해석할 때 실패 사례가 빠진 이 표만 사용하면 안 됩니다.
+
+### Candidate retrieval · 후보 검색
+
 **What reaches the agent before it opens a page?** We held 300 English questions fixed and expanded the wiki from 3,593 to 17,629 pages. The full ID/title list grew from **52,322 to 259,411 tokens**. This is a reference cost for sending every entry once. An agent can also browse a subset, cache the list or use a search index.
 
 **에이전트가 문서를 열기 전까지 얼마나 읽을까요?** 영어 질문 300개를 고정하고 위키를 3,593쪽에서 17,629쪽으로 늘렸습니다. ID와 제목 목록을 한 번에 전달하면 **52,322토큰에서 259,411토큰**으로 늘어납니다. 목록 일부만 탐색하거나 캐시를 쓰면 비용이 달라집니다.
@@ -78,12 +128,13 @@ rg는 제목순 목록에서 먼저 일치한 8개를, FTS5는 제목 또는 전
 
 ### Run locally · 재현
 
-Windows x64 · okctx 0.4.0 · ripgrep 16.0.0 · CPython 3.12.16 · SQLite 3.53.1. Use a virtual environment with SQLite FTS5 and ripgrep on PATH. Append `.exe` to the binary path on Windows. The first command checks the saved measurements without downloading anything.
+Windows x64 · okctx 0.4.0 · ripgrep 16.0.0 · CPython 3.12.16 · SQLite 3.53.1. Use a virtual environment with SQLite FTS5 and ripgrep on PATH. Append `.exe` to the binary path on Windows. The first two commands check the saved measurements without downloading anything.
 
-첫 명령은 추가 설치 없이 저장된 결과를 검증합니다. 전체 재실행에는 FTS5 지원 Python, ripgrep, Rust 빌드 환경이 필요합니다. Windows에서는 실행 파일 경로 끝에 `.exe`를 붙입니다.
+처음 두 명령은 추가 설치 없이 저장된 결과를 검증합니다. 전체 재실행에는 FTS5 지원 Python, ripgrep, Rust 빌드 환경이 필요합니다. Windows에서는 실행 파일 경로 끝에 `.exe`를 붙입니다.
 
 ```sh
 python bench/wiki_report.py bench/wiki_results.csv
+python bench/workflow_report.py bench/workflow.csv
 cargo build --release --locked
 python -m pip install tokenizers==0.22.2
 curl -fL https://huggingface.co/datasets/dgslibisey/MuSiQue/resolve/main/musique_ans_v1.0_dev.jsonl -o target/dev.jsonl
@@ -91,6 +142,8 @@ curl -fL https://huggingface.co/onnx-community/Qwen3-Embedding-0.6B-ONNX/resolve
 python bench/wiki_scale.py target/dev.jsonl target/release/okctx target/tokenizer.json target/scale.csv
 python bench/wiki_scale.py target/dev.jsonl target/release/okctx target/tokenizer.json target/passages.csv --passages
 python bench/wiki_report.py target/scale.csv target/passages.csv
+python bench/wiki_scale.py target/dev.jsonl target/release/okctx target/tokenizer.json target/workflow.csv --workflow
+python bench/workflow_report.py target/workflow.csv
 ```
 
 SHA-256 · dev `15fa63794d18a94ce12411aca6e2327e65b6e83b0b1490efab3f1962e48abf3b` · tokenizer `def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a`

@@ -25,7 +25,14 @@ parser.add_argument(
     action="store_true",
     help="Run the paragraph retrieval baseline instead",
 )
+parser.add_argument(
+    "--workflow",
+    action="store_true",
+    help="Measure search through first read or direct passage retrieval",
+)
 args = parser.parse_args()
+if args.workflow and args.passages:
+    parser.error("choose one mode")
 exe = args.okctx.resolve()
 tok = Tokenizer.from_file(str(args.tokenizer))
 tok.no_truncation()
@@ -112,6 +119,108 @@ def passages(subset):
     db.close()
 
 
+def workflow(root, subset, env, db, index, search, cache):
+    """Fixed tool policies. Gold labels are used only after retrieval."""
+    db.execute("CREATE VIRTUAL TABLE chunks USING fts5(title,body)")
+    db.executemany(
+        "INSERT INTO chunks VALUES(?,?)",
+        ((t, p) for t in titles if t in subset for p in pages[t]),
+    )
+    db.commit()
+    order = random.Random(42)
+    for n, i in enumerate(sample):
+        q = data[i]["question"]
+        terms = query_terms(q)
+        expr = fts_query(terms)
+        gold = {
+            (p["title"].strip(), p["paragraph_text"])
+            for p in data[i]["paragraphs"]
+            if p["is_supporting"]
+        }
+        methods = ["rg", "okctx", "fts", "chunks1", "chunks8"]
+        order.shuffle(methods)
+        for method in methods:
+            if method == "okctx":
+                os.utime(cache, None)
+            start = perf_counter()
+            payload = []
+            opened = ""
+            if method.startswith("chunks"):
+                pairs = db.execute(
+                    "SELECT title,body FROM chunks WHERE chunks MATCH ? ORDER BY rank,rowid LIMIT ?",
+                    (expr, int(method[-1])),
+                ).fetchall()
+                payload.append(compact(pairs))
+            else:
+                if method == "okctx":
+                    payload.append(search(q, "--cached"))
+                    ranked = json.loads(payload[0])
+                elif method == "rg":
+                    cp = subprocess.run(
+                        [
+                            "rg",
+                            "--no-config",
+                            "-i",
+                            "-w",
+                            "-m",
+                            "8",
+                            "--",
+                            "|".join(terms),
+                            index,
+                        ],
+                        capture_output=True,
+                        check=False,
+                    )
+                    if cp.returncode not in (0, 1):
+                        raise RuntimeError(cp.stderr)
+                    payload.append(cp.stdout.decode("utf8"))
+                    ranked = [
+                        line.split("\t", 1) for line in payload[0].split("\n") if line
+                    ]
+                else:
+                    rows = db.execute(
+                        "SELECT rowid,title FROM docs WHERE docs MATCH ? ORDER BY rank,rowid LIMIT 8",
+                        (expr,),
+                    ).fetchall()
+                    payload.append(
+                        compact([(f"project:p{j:05}.md", title) for j, title in rows])
+                    )
+                    ranked = json.loads(payload[0])
+                if ranked:
+                    key, opened = ranked[0]
+                    payload.append(
+                        subprocess.check_output(
+                            [exe, "read", key], cwd=root, env=env
+                        ).decode("utf8")
+                    )
+            ms = (perf_counter() - start) * 1000
+            if method.startswith("chunks"):
+                found = len(gold.intersection(pairs))
+                opened = pairs[0][0] if pairs else ""
+            else:
+                found = (
+                    sum(t == opened and p in payload[-1] for t, p in gold)
+                    if opened
+                    else 0
+                )
+            writer.writerow(
+                [
+                    len(subset),
+                    i,
+                    method,
+                    len(gold),
+                    found,
+                    titles.index(opened) if opened else "",
+                    len(payload),
+                    sum(map(count, payload)),
+                    round(ms, 2),
+                ]
+            )
+        if n % 50 == 0:
+            print("workflow", len(subset), n, flush=True)
+            f.flush()
+
+
 def run(root, subset):
     wiki = root / "wiki"
     wiki.mkdir()
@@ -189,6 +298,10 @@ def run(root, subset):
     (cache,) = (root / "cache").glob("v4-*.json")
     assert len(json.loads(cache.read_bytes())) == len(subset)
     print("index seconds", round(perf_counter() - start, 2), flush=True)
+    if args.workflow:
+        workflow(root, subset, env, db, index, search, cache)
+        db.close()
+        return
     for n, i in enumerate(sample):
         q = data[i]["question"]
         gold = {p["title"].strip() for p in data[i]["paragraphs"] if p["is_supporting"]}
@@ -256,9 +369,24 @@ def run(root, subset):
 
 with args.output.open("w", encoding="utf8", newline="") as f:
     writer = csv.writer(f, lineterminator="\n")
-    writer.writerow(
-        ["pages", "question", "method", "gold", "found", "first", "tokens", "ms"]
-    )
+    if args.workflow:
+        writer.writerow(
+            [
+                "pages",
+                "question",
+                "method",
+                "gold",
+                "found",
+                "page",
+                "calls",
+                "tokens",
+                "ms",
+            ]
+        )
+    else:
+        writer.writerow(
+            ["pages", "question", "method", "gold", "found", "first", "tokens", "ms"]
+        )
     for subset in (small, set(titles)):
         if args.passages:
             passages(subset)
