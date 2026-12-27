@@ -6,16 +6,69 @@
 
 [English](README.md) · **한국어** · [공식 문서](https://baem1n.dev/okctx/ko/) · [Wiki](https://github.com/BAEM1N/okctx/wiki/Home-KO) · [릴리스](https://github.com/BAEM1N/okctx/releases)
 
-**코딩 에이전트가 Markdown 문서에서 필요한 절만 읽도록 도와줍니다.** okctx는 프로젝트 문서와 개인 메모를 로컬에서 검색하고, 목차를 보여 주고, 선택한 절의 원문을 반환하는 Rust CLI입니다.
+**위키에서 필요한 절만 코딩 에이전트에 전달하세요.** okctx는 프로젝트와 개인 위키를 로컬에서 검색하는 Rust CLI입니다. 에이전트가 문서를 고르면 목차를 확인하고 필요한 절만 읽을 수 있습니다.
 
 Codex, Claude Code 등 셸 명령을 실행할 수 있는 에이전트와 함께 사용할 수 있습니다. 기본 키워드 검색은 오프라인에서 동작하며 API 키, 모델 다운로드, Python, 상주 서버가 필요 없습니다.
 
-## 주요 기능
+[설치](#설치) · [에이전트 연결](#코딩-에이전트-연결) · [벤치마크](#위키-크기별-비교)
 
-- **단계별 탐색** — 문서 ID와 제목부터 확인하고 근거가 필요할 때 목차와 해당 절만 읽습니다.
-- **로컬 검색** — 한국어 토큰화와 BM25로 메타데이터를 검색합니다. 본문에서 정확한 문구를 찾을 때는 [ripgrep](https://github.com/BurntSushi/ripgrep)을 사용하고, 없으면 내장 Rust 코드로 검색합니다.
-- **Markdown 지식 관리** — [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) v0.3 문서를 작성하고 점검합니다. 원본은 Git으로 관리하고 색인은 로컬에서 다시 만들 수 있습니다.
-- **에이전트 연동** — JSON 응답의 크기를 제한하고 작업에 필요한 지침을 실행 파일에서 바로 불러올 수 있습니다.
+## 검색부터 근거 확인까지
+
+소스 루트나 Windows ZIP을 푼 폴더에서 [지식 검색 순서](okf/search.md)를 찾아 ‘후보 선택’ 절만 읽어 봅니다.
+
+```console
+$ okctx search "지식 검색" --scope project --mode bm25 --compact
+[["project:search.md","지식 검색 순서"]]
+
+$ okctx outline project:search.md --json
+[[1,1,"지식 검색 순서"],[2,2,"후보 선택"],[3,2,"근거 확인"]]
+
+$ okctx read project:search.md 2
+## 후보 선택
+
+작업 대상과 동작을 나타내는 짧은 키워드를 검색한다. 결과가 없으면 단어를 줄인다.
+```
+
+목차의 각 행은 `[절 번호, 제목 깊이, 제목]` 순서입니다. 문서 ID와 절 번호를 이미 안다면 바로 `read`를 실행하세요.
+
+## 위키 크기별 비교
+
+**문서가 4.9배로 늘어도 okctx의 첫 후보 목록은 중앙값 124토큰을 유지했습니다.** MuSiQue의 영어 질문 300개를 두 위키에서 똑같이 검색했습니다. 각 칸은 질문당 토큰 수의 중앙값입니다.
+
+| 에이전트가 받은 내용 | 3,593쪽 | 17,629쪽 |
+|---|---:|---:|
+| 전체 문서 ID와 제목 | 52,322 | 259,411 |
+| FTS5 본문 검색 후보 ID와 제목 최대 8개 | 120.5 | 122 |
+| FTS5로 찾은 문단 최대 8개 | 969 | 940.5 |
+| okctx 후보 ID와 제목 최대 8개 | 124 | 124 |
+| 후보 목록 + 첫 문서 원문 | 304.5 | 306.5 |
+| 후보 목록 + 후보 원문 전부 | 1,850 | 1,758 |
+
+okctx의 상위 8개 후보에 근거 문서가 하나 이상 포함된 질문은 작은 위키에서 **263/300개**, 큰 위키에서 **252/300개**였습니다. 캐시를 쓴 CLI 검색 시간의 중앙값은 97ms에서 392ms로 늘었습니다.
+
+큰 위키에서 같은 기준으로 제목순 ripgrep은 23개, FTS5 본문 검색은 255개, FTS5 문단 검색은 271개를 찾았습니다. okctx가 필요한 근거 문서를 **모두** 찾은 질문은 22개였습니다.
+
+FTS5에서도 후보 개수를 제한하면 목록의 크기가 비슷했습니다. 답을 확인하려면 원문을 열어야 합니다. 원문을 연 두 행은 Markdown을 읽는 비용을 더한 추정치입니다. [방식별 적중률·시간·재현 방법](RELATED.md)
+
+<details>
+<summary>한국어·영어 키워드 검색과 CPU 임베딩 비교</summary>
+
+한국어 20개와 영어 20개로 구성한 자체 합성 문서 모음에서 검색했습니다. 각 칸은 유형별 질의 40개 중 **정답 문서가 첫 번째로 나온 횟수(Hit@1)**입니다.
+
+| 키워드 검색 | 설명에서 발췌한 구절 | 짧은 검색어 | 자연어 질문 |
+|---|---:|---:|---:|
+| okctx BM25 | 40 | 33 | 5 |
+| QMD search | 40 | 12 | 0 |
+| okf-tools keyword | 40 | 10 | 0 |
+| ripgrep 고정 문자열 | 40 | 0 | 0 |
+
+예를 들어 okctx BM25는 ‘배포후상태점검’으로 ‘서비스 배포 검증’을 찾았습니다. 같은 내용을 일상적인 말로 물으면 키워드가 겹치지 않아 놓치기 쉽습니다.
+
+**CPU 임베딩 단독 평가**에서 같은 자연어 질문 40개에 대한 첫 번째 정답 수는 EmbeddingGemma 2가 **34개**, Qwen3-Embedding-0.6B가 **19개**였습니다. 제목과 설명을 벡터로 변환해 코사인 유사도순으로 정렬했습니다.
+
+도구별 색인 필드와 토큰화 방식이 다르고 ripgrep은 경로순으로 정렬했습니다. 이 소규모 실험은 검색 정확도만 측정했습니다. [언어별 결과와 재현 방법](RELATED.md) · [데이터와 실행 코드](https://github.com/BAEM1N/okctx/tree/main/bench)
+
+</details>
 
 ## 설치
 
@@ -43,28 +96,15 @@ okctx --version
 
 > **macOS v0.4.0** — [CI](https://github.com/BAEM1N/okctx/actions/runs/52106310824)에서 기본 기능 테스트는 통과했지만 Core ML로 Gemma를 실행할 때 오류가 발생했습니다. 현재 macOS에서는 BM25를 권장합니다.
 
-## 빠른 시작
+## 코딩 에이전트 연결
 
-소스 루트나 Windows ZIP을 푼 폴더에서 [지식 검색 순서](okf/search.md)를 찾아 ‘후보 선택’ 절만 읽어 봅니다.
+`okctx agent hook --lang ko`를 실행하고 출력된 두 줄을 `AGENTS.md` 또는 `CLAUDE.md` 끝에 붙이세요. CLI가 기존 지침 파일을 직접 수정하지는 않습니다.
 
-```console
-$ okctx search "지식 검색" --scope project --mode bm25 --compact
-[["project:search.md","지식 검색 순서"]]
-
-$ okctx outline project:search.md --json
-[[1,1,"지식 검색 순서"],[2,2,"후보 선택"],[3,2,"근거 확인"]]
-
-$ okctx read project:search.md 2
-## 후보 선택
-
-작업 대상과 동작을 나타내는 짧은 키워드를 검색한다. 결과가 없으면 단어를 줄인다.
-```
-
-목차의 각 행은 `[절 번호, 제목 깊이, 제목]` 순서입니다. 문서 ID와 절 번호를 이미 안다면 바로 `read`를 실행하세요.
+기본 검색은 프로젝트와 개인 폴더를 함께 봅니다. 프로젝트만 검색하려면 `--scope project`를 사용하세요. 한국어 키워드는 BM25로 검색하고, 본문에 있는 정확한 문구는 `okctx grep`으로 찾습니다. [ripgrep](https://github.com/BurntSushi/ripgrep)이 없으면 내장 검색을 사용합니다.
 
 ## 내 프로젝트에 적용하기
 
-저장소 루트에 `okf/` 폴더를 만들고 아래 예제를 `okf/rollback.md`로 저장하세요.
+저장소 루트에 [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) 문서를 담을 `okf/` 폴더를 만들고 아래 예제를 `okf/rollback.md`로 저장하세요.
 
 ```markdown
 ---
@@ -87,27 +127,6 @@ okctx context project:rollback.md --section 2 --budget 500
 ```
 
 기본 예산은 JSON 응답의 UTF-8 바이트 수입니다. 토큰 수를 기준으로 제한하려면 `--tokenizer`에 로컬 토크나이저 경로를 지정하세요. 응답에 `next`가 있으면 같은 명령에 `--offset`과 해당 값을 붙여 이어 읽습니다. 자세한 동작은 [컨텍스트 예산](https://baem1n.dev/okctx/ko/context.html)을 참고하세요.
-
-## 코딩 에이전트 연결
-
-`okctx agent hook --lang ko`를 실행하고 출력된 두 줄을 `AGENTS.md` 또는 `CLAUDE.md` 끝에 붙이세요. CLI가 기존 지침 파일을 직접 수정하지는 않습니다.
-
-## 검색 벤치마크
-
-한국어 20개와 영어 20개로 구성한 자체 합성 문서 모음에서 검색했습니다. 각 칸은 유형별 질의 40개 중 **정답 문서가 첫 번째로 나온 횟수(Hit@1)**입니다.
-
-| 키워드 검색 | 설명에서 발췌한 구절 | 짧은 검색어 | 자연어 질문 |
-|---|---:|---:|---:|
-| okctx BM25 | 40 | 33 | 5 |
-| QMD search | 40 | 12 | 0 |
-| okf-tools keyword | 40 | 10 | 0 |
-| ripgrep 고정 문자열 | 40 | 0 | 0 |
-
-예를 들어 okctx BM25는 ‘배포후상태점검’으로 ‘서비스 배포 검증’을 찾았습니다. 같은 내용을 일상적인 말로 물으면 키워드가 겹치지 않아 놓치기 쉽습니다.
-
-**CPU 임베딩 단독 평가**에서 같은 자연어 질문 40개에 대한 첫 번째 정답 수는 EmbeddingGemma 2가 **34개**, Qwen3-Embedding-0.6B가 **19개**였습니다. 제목과 설명을 벡터로 변환해 코사인 유사도순으로 정렬했습니다.
-
-도구별 색인 필드와 토큰화 방식이 다르고 ripgrep은 경로순으로 정렬했습니다. 이 소규모 실험은 검색 정확도만 측정했습니다. [언어별 결과와 재현 방법](RELATED.md) · [데이터와 실행 코드](https://github.com/BAEM1N/okctx/tree/main/bench)
 
 ## 문서
 

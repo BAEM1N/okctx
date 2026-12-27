@@ -2,9 +2,9 @@
 
 [English](README.md) · [한국어](README.ko.md)
 
-These projects approach different parts of local knowledge retrieval. This is a feature comparison based on their public documentation, not a performance ranking.
+These projects approach different parts of local knowledge retrieval. The table summarizes public documentation. Measured results follow below.
 
-각 프로젝트의 공개 문서를 바탕으로 기능과 적용 범위를 정리했습니다. 같은 데이터로 속도나 정확도를 비교한 결과는 아닙니다.
+각 프로젝트의 공개 문서를 바탕으로 기능과 적용 범위를 정리했습니다. 표 아래에는 직접 측정한 검색 결과를 정리했습니다.
 
 | Project | What to look at | 살펴볼 기능 |
 |---|---|---|
@@ -22,7 +22,80 @@ okctx는 문서에 이미 type이 있는 프로젝트에서 필요한 절을 찾
 
 For the data format, see the [Open Knowledge Format specification](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md). The projects listed here are independent. No cross-tool interoperability test is implied.
 
-## Retrieval benchmark · 검색 벤치마크
+## Wiki scale benchmark · 위키 크기별 비교
+
+[MuSiQue-Ans dev v1.0](https://huggingface.co/datasets/dgslibisey/MuSiQue/tree/main) · [Scripts and per-question measurements](https://github.com/BAEM1N/okctx/tree/main/bench)
+
+**What reaches the agent before it opens a page?** We held 300 English questions fixed and expanded the wiki from 3,593 to 17,629 pages. The full ID/title list grew from **52,322 to 259,411 tokens**. This is a reference cost for sending every entry once. An agent can also browse a subset, cache the list or use a search index.
+
+**에이전트가 문서를 열기 전까지 얼마나 읽을까요?** 영어 질문 300개를 고정하고 위키를 3,593쪽에서 17,629쪽으로 늘렸습니다. ID와 제목 목록을 한 번에 전달하면 **52,322토큰에서 259,411토큰**으로 늘어납니다. 목록 일부만 탐색하거나 캐시를 쓰면 비용이 달라집니다.
+
+| Pages | Method | Any@1 | Any returned | All required | Tokens | ms |
+|---:|---|---:|---:|---:|---:|---:|
+| 3,593 | rg · TSV | 13 | 67 | 4 | 135.5 | 36.56 |
+| 3,593 | FTS5 · title | 174 | 224 | 12 | 129.0 | 0.94 |
+| 3,593 | FTS5 · title + body | 187 | 269 | 42 | 120.5 | 1.99 |
+| 3,593 | okctx · BM25 | 203 | 263 | 32 | 124.0 | 97.18 |
+| 3,593 | FTS5 · paragraphs | 208 | 273 | 49 | 969.0 | 2.67 |
+| 3,593 | okctx + first page | 203 | 203 | 1 | 304.5 | — |
+| 3,593 | okctx + all candidates | 203 | 263 | 32 | 1,850.0 | — |
+| 17,629 | rg · TSV | 2 | 23 | 0 | 146.5 | 43.34 |
+| 17,629 | FTS5 · title | 155 | 209 | 11 | 130.5 | 2.13 |
+| 17,629 | FTS5 · title + body | 172 | 255 | 33 | 122.0 | 6.07 |
+| 17,629 | okctx · BM25 | 194 | 252 | 22 | 124.0 | 392.16 |
+| 17,629 | FTS5 · paragraphs | 201 | 271 | 45 | 940.5 | 6.79 |
+| 17,629 | okctx + first page | 194 | 194 | 1 | 306.5 | — |
+| 17,629 | okctx + all candidates | 194 | 252 | 22 | 1,758.0 | — |
+
+A one-off refresh, including the first query and index validation, took 20.38 s and 158.59 s respectively. Both runs used freshly written local Markdown files. The catalog and candidate lists cover navigation only. Opening every suggested page can cost more tokens than retrieving eight passages directly.
+
+새로 작성한 로컬 Markdown 문서를 처음 색인하고 첫 검색과 색인 검증을 마치기까지 각각 20.38초와 158.59초가 걸렸습니다. 후보 페이지를 모두 읽으면 문단 8개를 바로 받는 것보다 더 많은 토큰이 들 수 있습니다.
+
+
+The larger collection displaced all supporting titles from the okctx shortlist for 11 questions. The other 289 kept the same hit or miss status. The 95th percentile shortlist grew from 141 to 143 tokens.
+
+큰 위키에서는 이전에 찾던 근거가 상위 8개에서 모두 사라진 질문이 11개였습니다. 나머지 289개는 적중 여부가 같았습니다. 후보 목록의 95백분위수는 141토큰에서 143토큰으로 늘었습니다.
+
+### What counts as a hit · 판정 기준
+
+- **Any@1 / Any@8** counts questions with at least one annotated supporting title at rank one or within eight results. **All@8** requires every distinct supporting title. Each count is out of 300. For paragraph search we deduplicate titles after selecting eight passages. A matching title can still contain the wrong paragraph.
+- **Tokens** are medians of returned payloads using the Qwen3-Embedding-0.6B tokenizer without truncation or special tokens. We count the catalog line by line and each page separately. The two read scenarios add the original Markdown cost to the shortlist. These are estimates, with no outline, tool wrappers or model output included.
+- **ms** measures median warm retrieval time over one run on Windows x64. okctx and rg include process launch. SQLite runs in the same Python process with an in-memory index. Times exclude token counting and index construction. Treat them as observations of these configurations. Timing the read scenarios would require actual file reads.
+
+각 수치는 300문항 중 첫 결과 또는 상위 8개에 근거 제목이 하나 이상 포함된 문항 수입니다. All@8은 필요한 제목을 모두 찾은 경우입니다. 문단 검색도 제목으로 평가하므로 같은 제목의 다른 문단이 적중으로 집계될 수 있습니다. 정답 생성이나 다단계 추론은 평가하지 않았습니다.
+
+토큰은 Qwen 토크나이저로 센 응답량의 중앙값입니다. 문서를 여는 두 시나리오는 후보 목록에 원본 Markdown 토큰을 더한 추정치입니다. 목차, 도구 호출 포맷, 모델 출력은 제외했습니다. 시간은 Windows에서 색인 생성과 토큰 계산을 제외한 1회 실험의 중앙값입니다. CLI는 프로세스 시작을 포함하고 SQLite는 Python 프로세스 내부 메모리에서 실행했습니다.
+
+### Protocol · 실험 조건
+
+1. Shuffle development row indices separately for 2, 3 and 4 hops with one Python RNG seeded at 3. Take 100 per group. The small wiki includes every title in the selected questions' candidate paragraphs, including distractors. The large wiki includes all development titles. Group unique paragraphs under their trimmed title in original order. Use stable IDs, identical content at both sizes and the first 240 characters of the first paragraph as the description. No generated summaries, embeddings or LLM calls.
+2. **rg** returns the first eight matching lines of a title-sorted TSV. **SQLite FTS5** ranks matches in the title field or across the title and full body. These return IDs and titles. **FTS5 passages** ranks individual title/paragraph pairs and sends up to eight pairs in full. All three FTS5 variants and rg use OR over non-stopword ASCII terms. The title filter shares FTS5 document length statistics with the body field.
+3. **okctx** uses the original question with metadata BM25, project scope, compact output and a limit of eight. Before each timed call the script touches only its temporary immutable index to keep it within the 60-second `--cached` window. A normal invocation after expiry may need to inspect files again. **+first** opens just rank one. **+all** opens all returned candidates.
+
+2·3·4단계 질문을 각각 100개씩 표본으로 뽑았습니다. 작은 위키에는 이 문항들의 오답 후보까지 포함하고 큰 위키에는 개발 세트 전체를 넣었습니다. 같은 제목의 문단을 합쳐 첫 문단 240자를 설명으로 사용했습니다. 두 위키에서 같은 문서의 ID와 내용은 동일합니다.
+
+rg는 제목순 목록에서 먼저 일치한 8개를, FTS5는 제목 또는 전체 문서에서 순위를 매긴 8개를 반환합니다. 별도 문단 비교에서는 제목과 문단 원문을 함께 반환합니다. okctx에는 원래 질문을 그대로 입력하고 메타데이터 BM25로 검색했습니다. 고정된 위키의 임시 색인 파일 시각만 갱신해 60초 캐시가 만료되지 않도록 했습니다. 실제로 캐시가 만료되면 파일 확인 비용이 추가될 수 있습니다.
+
+### Run locally · 재현
+
+Windows x64 · okctx 0.4.0 · ripgrep 16.0.0 · CPython 3.12.16 · SQLite 3.53.1. Use a virtual environment with SQLite FTS5 and ripgrep on PATH. Append `.exe` to the binary path on Windows. The first command checks the saved measurements without downloading anything.
+
+첫 명령은 추가 설치 없이 저장된 결과를 검증합니다. 전체 재실행에는 FTS5 지원 Python, ripgrep, Rust 빌드 환경이 필요합니다. Windows에서는 실행 파일 경로 끝에 `.exe`를 붙입니다.
+
+```sh
+python bench/wiki_report.py bench/wiki_results.csv
+cargo build --release --locked
+python -m pip install tokenizers==0.22.2
+curl -fL https://huggingface.co/datasets/dgslibisey/MuSiQue/resolve/main/musique_ans_v1.0_dev.jsonl -o target/dev.jsonl
+curl -fL https://huggingface.co/onnx-community/Qwen3-Embedding-0.6B-ONNX/resolve/c25a394dd583836952667c12f008335071b3f43d/tokenizer.json -o target/tokenizer.json
+python bench/wiki_scale.py target/dev.jsonl target/release/okctx target/tokenizer.json target/scale.csv
+python bench/wiki_scale.py target/dev.jsonl target/release/okctx target/tokenizer.json target/passages.csv --passages
+python bench/wiki_report.py target/scale.csv target/passages.csv
+```
+
+SHA-256 · dev `15fa63794d18a94ce12411aca6e2327e65b6e83b0b1490efab3f1962e48abf3b` · tokenizer `def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a`
+
+## Bilingual search · 한국어와 영어 검색
 
 We put all 40 synthetic notes in one collection. Each row of `bench/cases.txt` (Korean, doc00–19) and `bench/cases.en.txt` (English, doc20–39) contains a title, description, question and short query. The target is the note on that row. The phrase control uses the first two whitespace-separated words of each description, unique in the collection and absent from its title. The short queries include synonyms, spacing changes and mixed-language terms.
 
