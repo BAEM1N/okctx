@@ -1,0 +1,72 @@
+name: Publish documentation
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Documentation destination
+        type: choice
+        options: [both, pages, wiki]
+        default: both
+permissions:
+  contents: read
+concurrency:
+  group: okctx-documentation
+  cancel-in-progress: false
+jobs:
+  pages:
+    if: github.ref == 'refs/heads/main' && inputs.target != 'wiki'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r docs-requirements.txt
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Build and validate localized pages
+        env:
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          python tools/pages.py --repo "$GITHUB_REPOSITORY" --base "$SITE_URL" --out target/pages
+          python tools/check_pages.py target/pages
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: target/pages
+      - uses: actions/deploy-pages@v4
+        id: deployment
+  wiki:
+    if: github.ref == 'refs/heads/main' && inputs.target != 'pages'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/wiki.py --repo "$GITHUB_REPOSITORY" --out target/wiki-export
+      - name: Sync generated pages to the initialized Wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git clone --depth 1 "https://github.com/$GITHUB_REPOSITORY.wiki.git" target/wiki
+          cd target/wiki
+          for path in ../wiki-export/*.md; do
+            file=$(basename "$path")
+            test ! -L "$file"
+            cp "$path" "$file"
+            git add -- "$file"
+          done
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Sync okctx docs from $GITHUB_SHA"
+            git push origin HEAD
+          fi

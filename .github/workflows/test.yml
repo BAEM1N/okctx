@@ -1,0 +1,51 @@
+name: okctx
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check localized HTML
+        run: |
+          python -m pip install -r docs-requirements.txt
+          python tools/pages.py --repo "$GITHUB_REPOSITORY" --base "https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/" --out target/pages
+          python tools/check_pages.py target/pages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: okctx-pages
+          path: target/pages
+      - name: Prepare GitHub Wiki pages
+        run: python3 tools/wiki.py --repo "$GITHUB_REPOSITORY" --out target/wiki-export
+      - uses: actions/upload-artifact@v4
+        with:
+          name: okctx-wiki
+          path: target/wiki-export
+  native:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Rust CLI
+        run: cargo test --locked
+      - name: Check Unix setup and ripgrep
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if ! command -v rg; then
+            if [ "$RUNNER_OS" = macOS ]; then brew install ripgrep; else sudo apt-get install -y ripgrep; fi
+          fi
+          cargo build --locked
+          export OKCTX_CONFIG="$RUNNER_TEMP/settings.json" OKCTX_BIN_DIR="$RUNNER_TEMP/bin" OKCTX_BINARY="$PWD/target/debug/okctx"
+          sh install.sh --yes --embedding off --decision off
+          "$OKCTX_BIN_DIR/okctx" grep 키워드 --scope project --explain 2>&1 | grep -q 'ripgrep=true'
+          if [ "$RUNNER_ARCH" = ARM64 ] || [ "$RUNNER_OS" = Linux ]; then
+            "$OKCTX_BIN_DIR/okctx" setup --yes --embedding gemma --decision off
+            "$OKCTX_BIN_DIR/okctx" search "문서 찾기" --scope project --compact | grep -q search.md
+          fi

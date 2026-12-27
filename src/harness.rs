@@ -1,0 +1,351 @@
+use super::*;
+use clap::CommandFactory;
+use serde_json::{Value, json};
+#[derive(ValueEnum, Clone, Copy, PartialEq, Debug)]
+enum Via {
+    Auto,
+    Skip,
+    Tree,
+    Grep,
+    Search,
+}
+#[derive(clap::Args)]
+pub struct Request {
+    /// Query, folder key, or scoped Markdown ID
+    query: String,
+    #[arg(long, value_enum, default_value = "auto")]
+    via: Via,
+    /// Return description and tags with a search hit, or metadata for an ID
+    #[arg(long, conflicts_with = "section")]
+    summary: bool,
+    /// Read a numbered section of a scoped document
+    #[arg(long)]
+    section: Option<usize>,
+    #[arg(long, value_enum, default_value = "both")]
+    scope: Scope,
+    #[arg(long)]
+    under: Option<String>,
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..=100))]
+    limit: Option<u32>,
+    /// Maximum output tokens, charged conservatively by UTF-8 byte unless --tokenizer is supplied
+    #[arg(long,default_value_t=500,value_parser=clap::value_parser!(u32).range(32..=1000000))]
+    budget: u32,
+    /// Local Hugging Face tokenizer.json for exact accounting
+    #[arg(long)]
+    tokenizer: Option<PathBuf>,
+    /// Row offset, or Unicode character offset for a section
+    #[arg(long, default_value_t = 0)]
+    offset: usize,
+    #[arg(long)]
+    refresh: bool,
+    #[arg(long)]
+    explain: bool,
+    #[arg(long)]
+    mode: Option<Mode>,
+    #[arg(long)]
+    rrf: bool,
+    #[arg(long)]
+    rerank: bool,
+    #[command(flatten)]
+    routing: decision::Options,
+}
+
+pub fn schema() -> Result<()> {
+    let mut cmd = Cli::command();
+    cmd.build();
+    let commands: Vec<_> = cmd.get_subcommands().map(|c| {
+        let args:Vec<_>=c.get_arguments().map(|a| {
+            let choices=a.get_possible_values();
+            json!({
+                "id":a.get_id().as_str(), "flag":a.get_long(),
+                "required":a.is_required_set(), "positional":a.is_positional(),
+                "action":format!("{:?}",a.get_action()),
+                "choices":choices.iter().map(|v|v.get_name()).collect::<Vec<_>>(),
+                "defaults":a.get_default_values().iter().map(|v|v.to_string_lossy()).collect::<Vec<_>>(),
+                "help":a.get_help().map(|v|v.to_string())
+            })
+        }).collect();
+        json!({"command":c.get_name(),"about":c.get_about().map(|v|v.to_string()),"args":args})
+    }).collect();
+    println!(
+        "{}",
+        json!({
+            "version":env!("CARGO_PKG_VERSION"),"commands":commands,
+            "context":{"next":"optional offset within this result set",
+                "rows":{"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
+                "search":["id","title"],"summary":["id","title","description","tags"],
+                "outline":["section","depth","heading"]},"read":"text with id and section"}
+        })
+    );
+    Ok(())
+}
+
+fn route(q: &str) -> Via {
+    let lower = q.to_lowercase();
+    if matches!(
+        lower.as_str(),
+        "thanks" | "thank you" | "감사합니다" | "고마워" | "안녕" | "hello" | "hi"
+    ) {
+        return Via::Skip;
+    }
+    if matches!(
+        lower.as_str(),
+        "tree" | "list docs" | "문서 목록" | "전체 목록"
+    ) {
+        return Via::Tree;
+    }
+    if lower.ends_with(" 문서 뭐 있어?") || lower.ends_with(" 문서 목록") {
+        return Via::Tree;
+    }
+    let word = q.split_whitespace().next().unwrap_or("");
+    if (q.starts_with('"') && q.ends_with('"'))
+        || word.rsplit_once('.').is_some_and(|(s, e)| {
+            !s.is_empty()
+                && matches!(
+                    e,
+                    "conf"
+                        | "rs"
+                        | "json"
+                        | "toml"
+                        | "yaml"
+                        | "yml"
+                        | "py"
+                        | "js"
+                        | "ts"
+                        | "env"
+                        | "ini"
+                        | "log"
+                        | "md"
+                )
+        })
+    {
+        return Via::Grep;
+    }
+    Via::Search
+}
+
+fn emit(r: &Request, kind: &str, mut rows: Vec<Value>, text: Option<&str>) -> Result<()> {
+    let tokenizer = r
+        .tokenizer
+        .as_ref()
+        .map(|path| {
+            let mut t =
+                tokenizers::Tokenizer::from_file(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+            t.with_truncation(None)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            t.with_padding(None);
+            Ok::<_, anyhow::Error>(t)
+        })
+        .transpose()?;
+    let fits = |v: &Value| -> Result<bool> {
+        let s = format!("{v}\n");
+        let n = if let Some(t) = &tokenizer {
+            t.encode(s, false)
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .len()
+        } else {
+            s.len()
+        };
+        Ok(n <= r.budget as usize)
+    };
+    let mut out = json!({"kind":kind});
+    if let Some(body) = text {
+        out["id"] = json!(r.query.trim());
+        out["section"] = json!(r.section);
+        let mut it = body.chars().skip(r.offset);
+        let max = (r.budget as usize) * 8;
+        let chunk: String = it.by_ref().take(max).collect();
+        let more = it.next().is_some();
+        let mut n = chunk.chars().count();
+        ensure!(n > 0, "section offset out of range");
+        loop {
+            let prefix: String = chunk.chars().take(n).collect();
+            out["text"] = json!(prefix);
+            if more || prefix.len() < chunk.len() {
+                out["next"] = json!(r.offset + n);
+            }
+            if fits(&out)? {
+                break;
+            }
+            ensure!(n > 1, "budget too small for section envelope");
+            n = n * 3 / 4;
+        }
+    } else {
+        let cap = r.limit.unwrap_or(100) as usize;
+        let skip = if kind == "tree" { 0 } else { r.offset };
+        let has_more = rows.len().saturating_sub(skip) > cap;
+        rows = rows.into_iter().skip(skip).take(cap).collect();
+        if has_more {
+            out["next"] = json!(r.offset + cap);
+        }
+        out["rows"] = Value::Array(rows);
+        while !fits(&out)? {
+            let items = out["rows"].as_array_mut().unwrap();
+            ensure!(items.len() > 1, "budget too small for one row");
+            items.pop();
+            let next = r.offset + items.len();
+            out["next"] = json!(next);
+        }
+    }
+    println!("{out}");
+    Ok(())
+}
+
+fn summary(h: &Hit) -> Value {
+    json!([h.id, h.meta.title, h.meta.description, h.meta.tags])
+}
+pub fn run(
+    mut r: Request,
+    home: &Path,
+    local: PathBuf,
+    global: PathBuf,
+    cache: &Path,
+) -> Result<()> {
+    let q = r.query.trim();
+    ensure!(!q.is_empty(), "empty query");
+    let scoped = q.starts_with("project:") || q.starts_with("global:");
+    let under = r.under.as_deref().map(tree::branch).transpose()?;
+    if scoped && matches!(r.via, Via::Auto | Via::Tree) {
+        ensure!(
+            !(matches!(r.scope, Scope::Project) && q.starts_with("global:")
+                || matches!(r.scope, Scope::Global) && q.starts_with("project:"))
+                && under.as_ref().is_none_or(|u| q.starts_with(u)),
+            "outside requested scope"
+        );
+        if r.via == Via::Auto && q.ends_with(".md") {
+            let path = document(&local, &global, q)?;
+            let raw = fs::read_to_string(path)?;
+            let (meta, body) =
+                parse(&raw, &q[q.find(':').unwrap() + 1..])?.context("not a concept")?;
+            if r.summary {
+                return emit(
+                    &r,
+                    "summary",
+                    vec![summary(&Hit { id: q.into(), meta })],
+                    None,
+                );
+            }
+            let hs = sections(body);
+            if let Some(n) = r.section {
+                let &(start, level, _) = hs.get(n.wrapping_sub(1)).context("invalid section")?;
+                let end = hs[n..]
+                    .iter()
+                    .find(|h| h.1 <= level)
+                    .map_or(body.len(), |h| h.0);
+                return emit(&r, "read", vec![], Some(&body[start..end]));
+            }
+            return emit(
+                &r,
+                "outline",
+                hs.iter()
+                    .enumerate()
+                    .map(|(i, (_, l, t))| json!([i + 1, l, t]))
+                    .collect(),
+                None,
+            );
+        }
+    }
+    ensure!(r.section.is_none(), "--section requires a scoped ID");
+    let via = match r.via {
+        Via::Auto if scoped => Via::Tree,
+        Via::Auto if r.mode.is_some() => Via::Search,
+        Via::Auto => route(q),
+        v => v,
+    };
+    if r.explain {
+        eprintln!("route={via:?}")
+    }
+    let limit = r.limit.map(|n| n as usize);
+    let mut branch = under.as_deref();
+    ensure!(
+        !r.summary || via == Via::Search,
+        "--summary requires a search or document ID"
+    );
+    if via == Via::Skip {
+        return emit(&r, "skip", vec![], None);
+    }
+    if via == Via::Grep {
+        let term = if r.via != Via::Auto {
+            q
+        } else if q.starts_with('"') {
+            q.trim_matches('"')
+        } else {
+            q.split_whitespace().next().unwrap()
+        };
+        let rows = grep::run(
+            local,
+            global,
+            r.scope,
+            branch,
+            cache,
+            term,
+            limit.unwrap_or(5),
+            r.explain,
+            r.refresh,
+        )?;
+        return emit(
+            &r,
+            "grep",
+            rows.into_iter().map(|v| json!(v)).collect(),
+            None,
+        );
+    }
+    if via == Via::Tree && scoped {
+        ensure!(
+            under.as_ref().is_none_or(|u| q.starts_with(u)),
+            "outside folder"
+        );
+        branch = Some(q);
+    }
+    let mut hits = tree::collect(local, global, r.scope, branch, cache, !r.refresh, r.refresh)?;
+    if via == Via::Tree && r.via == Via::Auto && !scoped {
+        if let Some(topic) = q
+            .strip_suffix(" 문서 뭐 있어?")
+            .or_else(|| q.strip_suffix(" 문서 목록"))
+        {
+            let topic = topic.trim().to_lowercase();
+            hits.retain(|h| {
+                [&h.id, &h.meta.title, &h.meta.description]
+                    .into_iter()
+                    .chain(&h.meta.tags)
+                    .any(|s| s.to_lowercase().contains(&topic))
+            });
+        }
+    }
+    if via == Via::Tree {
+        let v = tree::show(hits, branch, r.offset, limit.unwrap_or(100) + 1)?;
+        let rows = ["dirs", "docs"]
+            .iter()
+            .flat_map(|k| {
+                v[*k]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(k, v)| json!([k, v]))
+            })
+            .collect();
+        return emit(&r, "tree", rows, None);
+    }
+    let settings = Settings::resolve(
+        home,
+        r.mode,
+        None,
+        None,
+        std::mem::take(&mut r.routing),
+        false,
+    )?;
+    let found = retrieve(
+        hits, q, cache, settings, r.mode, r.explain, limit, r.refresh, r.rrf, r.rerank, true,
+    )?;
+    let rows = found
+        .iter()
+        .map(|h| {
+            if r.summary {
+                summary(h)
+            } else {
+                json!([h.id, h.meta.title])
+            }
+        })
+        .collect();
+    emit(&r, if r.summary { "summary" } else { "search" }, rows, None)
+}

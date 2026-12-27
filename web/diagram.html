@@ -1,0 +1,15 @@
+<svg class="diagram" viewBox="0 0 212 204" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round">
+<defs><pattern id="dot" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r="1" fill="currentColor" stroke="none" opacity=".36"/></pattern></defs>
+<path fill="url(#dot)" stroke="none" d="M0 0h212v204H0z"/>
+{% for i in [2,1,0] %}
+<g transform="translate(105 {{16+i*34}}) matrix(1 .53 -1 .53 0 0)" stroke-width="1.5">
+<rect y="5" x="5" width="85" height="98" rx="6" class="edge"/>
+<rect width="85" height="98" rx="6" class="paper"/>
+{% if i==0 %}
+<path stroke-width="5" d="M13 15h32"/>
+<path opacity=".55" stroke-width="2" d="M13 26h56M13 32h42M13 72h59M13 79h40M13 86h50"/>
+<rect x="8" y="40" width="69" height="23" rx="3" class="edge"/>
+<path stroke-width="3" d="M14 47h37M14 55h53"/>
+{% endif %}
+</g>{% endfor %}
+</svg>

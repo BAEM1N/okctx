@@ -1,0 +1,343 @@
+use std::{fs, path::PathBuf, process::Command};
+fn fixture(label: &str) -> PathBuf {
+    let root = std::env::current_dir().unwrap().join(format!(
+        "target/native-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(root.join("okf")).unwrap();
+    fs::copy("okf/search.md", root.join("okf/search.md")).unwrap();
+    root
+}
+fn cli(root: &PathBuf) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_okctx"));
+    c.current_dir(root)
+        .env("OKCTX_CONFIG", root.join("settings.json"))
+        .env("OKCTX_CACHE", root.join("cache"))
+        .env("OKCTX_GLOBAL", root.join("none"))
+        .env("OKCTX_PROJECT", root.join("okf"));
+    c
+}
+fn run(root: &PathBuf, args: &[&str]) -> (String, String) {
+    let o = cli(root).args(args).output().unwrap();
+    let error = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(o.status.success(), "{args:?}: {error}");
+    (String::from_utf8(o.stdout).unwrap(), error)
+}
+#[test]
+fn config() {
+    let root = fixture("config");
+    assert!(run(&root, &["config"]).0.contains("bm25"));
+    run(&root, &["config", "--model", "both", "--threads", "1"]);
+    let val: serde_json::Value = serde_json::from_str(&run(&root, &["config"]).0).unwrap();
+    assert_eq!(val["model"], "both");
+    assert_eq!(val["threads"], 1);
+    assert_eq!(val["mode"], "semantic");
+    assert!(
+        run(&root, &["search", "검색", "--mode", "bm25"])
+            .0
+            .contains("project:search.md")
+    );
+    assert!(
+        !cli(&root)
+            .args(["config", "--threads", "0"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+#[test]
+#[ignore = "requires both ONNX models and the okctx-runtime directory beside the binary"]
+fn native() {
+    let root = fixture("both");
+    let query = ["search", "문서 찾기", "--explain"];
+    run(&root, &["config", "--model", "both", "--threads", "2"]);
+    let (out, cold) = run(&root, &query);
+    eprintln!("{cold}");
+    assert!(out.contains("project:search.md"));
+    assert_eq!(cold.matches("encoded=2").count(), 2);
+    let score = |msg: &str| {
+        msg.split("cosine=")
+            .nth(1)
+            .unwrap()
+            .trim()
+            .parse::<f32>()
+            .unwrap()
+    };
+    let mut mean = 0.;
+    for (name, reference) in [("gemma", 0.700), ("qwen", 0.463)] {
+        let (_, msg) = run(
+            &root,
+            &["search", "문서 찾기", "--model", name, "--explain"],
+        );
+        eprintln!("{msg}");
+        assert!(msg.contains(&format!("{name} encoded=0 reused=2")));
+        assert_eq!(msg.matches("encoded=").count(), 1);
+        assert!((score(&msg) - reference).abs() < 0.035);
+        mean += score(&msg) * 0.5;
+    }
+    assert!((mean - score(&cold)).abs() < 0.0002);
+    let (_, warm) = run(&root, &query);
+    assert_eq!(warm.matches("encoded=0 reused=2").count(), 2);
+    assert_eq!(score(&cold), score(&warm));
+    let (hybrid, diag) = run(
+        &root,
+        &[
+            "context",
+            "문서 찾기",
+            "--mode",
+            "hybrid",
+            "--rrf",
+            "--rerank",
+            "--explain",
+        ],
+    );
+    assert!(hybrid.contains("project:search.md"));
+    assert!(diag.contains("score=0.0"));
+}
+#[test]
+fn tree_and_compact() {
+    let root = fixture("tree");
+    let sub = root.join("okf/sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::copy("okf/search.md", sub.join("doc.md")).unwrap();
+    let read =
+        |args: &[&str]| serde_json::from_str::<serde_json::Value>(&run(&root, args).0).unwrap();
+    let next = read(&["context", "project:", "--limit", "1"]);
+    assert_eq!(next["next"], 1);
+    let second = read(&["context", "project:", "--limit", "1", "--offset", "1"]);
+    assert_eq!(second["rows"][0][0], "project:search.md");
+    let first = read(&["tree", "--limit", "1"]);
+    assert_eq!(first["dirs"]["project:sub/"], 1);
+    assert_eq!(first["next"], 1);
+    assert_eq!(
+        read(&["tree", "--offset", "1"])["docs"]["project:search.md"],
+        "지식 검색 순서"
+    );
+    let result = read(&["search", "검색", "--compact", "--under", "project:sub/"]);
+    assert_eq!(
+        result,
+        serde_json::json!([["project:sub/doc.md", "지식 검색 순서"]])
+    );
+    assert_eq!(read(&["outline", "project:sub/doc.md", "--json"])[0][0], 1);
+    assert_eq!(
+        read(&["search", "none777", "--compact"]),
+        serde_json::json!([])
+    );
+}
+#[test]
+fn setup_and_grep() {
+    let root = fixture("setup");
+    let read =
+        |args: &[&str]| serde_json::from_str::<serde_json::Value>(&run(&root, args).0).unwrap();
+    let cfg = read(&["setup", "--yes", "--embedding", "off", "--decision", "off"]);
+    assert_eq!(cfg["embeddings_disabled"], true);
+    assert_eq!(cfg["mode"], "bm25");
+    let result = read(&["grep", "키워드", "--scope", "project"]);
+    assert_eq!(result[0][0], "project:search.md");
+    assert!(result[0][1].as_u64().unwrap() > 8);
+    let alt = cli(&root)
+        .env("PATH", "")
+        .args(["grep", "키워드", "--scope", "project", "--explain"])
+        .output()
+        .unwrap();
+    assert!(alt.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&alt.stdout).unwrap(),
+        result
+    );
+    assert!(String::from_utf8_lossy(&alt.stderr).contains("rust_fallback=true"));
+    assert_eq!(read(&["grep", "Playbook"]), serde_json::json!([]));
+    for provider in ["jev", "gemini", "openai"] {
+        let value = read(&[
+            "setup",
+            "--yes",
+            "--embedding",
+            "off",
+            "--decision",
+            provider,
+        ]);
+        assert_eq!(value["routing"]["provider"], provider);
+        let (_, log) = run(
+            &root,
+            &["search", "지식 검색 순서", "--compact", "--explain"],
+        );
+        assert!(log.contains("local exact metadata match"));
+    }
+}
+
+#[test]
+fn readme_examples() {
+    let root = fixture("readme");
+    fs::copy("okf/release.md", root.join("okf/release.md")).unwrap();
+    for file in ["README.md", "README.ko.md"] {
+        let doc = fs::read_to_string(file).unwrap().replace("\r\n", "\n");
+        let demo = doc
+            .split_once("```console\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        let mut count = 0;
+        for example in demo.trim_start_matches("$ okctx ").split("\n$ okctx ") {
+            let (command, expected) = example.split_once('\n').unwrap();
+            let args: Vec<_> = command
+                .split('"')
+                .enumerate()
+                .flat_map(|(i, part)| {
+                    if i % 2 == 1 {
+                        vec![part]
+                    } else {
+                        part.split_whitespace().collect()
+                    }
+                })
+                .collect();
+            assert!(matches!(args[0], "search" | "outline" | "read"));
+            let actual = run(&root, &args).0.replace("\r\n", "\n");
+            assert_eq!(actual.trim_end(), expected.trim_end(), "{file}: {command}");
+            count += 1;
+        }
+        assert_eq!(count, 3);
+    }
+}
+
+#[test]
+fn context_routes_and_scope() {
+    let root = fixture("routes");
+    fs::copy("okf/release.md", root.join("okf/release.md")).unwrap();
+    for (q, k) in [
+        ("hello", "skip"),
+        ("문서 목록", "tree"),
+        ("project:", "tree"),
+        ("\"build ID\"", "grep"),
+        ("project:search.md", "outline"),
+        ("deploy", "search"),
+    ] {
+        let (out, err) = run(&root, &["context", q, "--decision", "jev", "--explain"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["kind"], k);
+        assert!(!err.contains("provider"));
+    }
+    let v = run(&root, &["context", "project:search.md", "--summary"]).0;
+    assert!(v.contains("summary"));
+    assert!(
+        !cli(&root)
+            .args(["context", "project:search.md", "--scope", "global"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(run(&root, &["schema"]).0.contains("budget"));
+}
+#[test]
+fn bounded_read() {
+    let root = fixture("pages");
+    let id = "project:search.md";
+    let expected = run(&root, &["read", id, "2"]).0;
+    let mut rebuilt = String::new();
+    let mut cursor = 0;
+    loop {
+        let out = run(
+            &root,
+            &[
+                "context",
+                id,
+                "--section",
+                "2",
+                "--budget",
+                "110",
+                "--offset",
+                &cursor.to_string(),
+            ],
+        )
+        .0;
+        assert!(out.len() <= 110);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        rebuilt.push_str(v["text"].as_str().unwrap());
+        let Some(n) = v["next"].as_u64() else { break };
+        assert!(n > cursor);
+        cursor = n;
+    }
+    assert_eq!(rebuilt, expected);
+    assert!(
+        !cli(&root)
+            .args(["context", id, "--section", "2", "--budget", "32"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+#[test]
+fn capture_and_audit() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let root = fixture("capture");
+    let draft = |args: &[&str]| {
+        let mut child = cli(&root)
+            .arg("capture")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all("# 점검\n\n배포를 확인한다.\n\n[참고](search.md)\n[누락](bad.md)\n`[코드](ignored.md)`".as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let save = ["--save", "note.md", "--author", "team:ops"];
+    let result = draft(&save);
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert!(!draft(&save).status.success());
+    assert!(!draft(&["--save", "../note.md"]).status.success());
+    let path = root.join("okf/note.md");
+    let old = fs::read_to_string(&path).unwrap();
+    fs::copy(&path, root.join("okf/copy.md")).unwrap();
+    let update = draft(&["--update", "project:note.md"]);
+    assert!(update.status.success());
+    assert!(String::from_utf8(update.stdout).unwrap().contains("1.0.1"));
+    assert_eq!(old, fs::read_to_string(path).unwrap());
+    let v: serde_json::Value =
+        serde_json::from_str(&run(&root, &["audit", "--days", "0"]).0).unwrap();
+    assert_eq!(v["documents"]["project:note.md"]["status"], "stale");
+    assert_eq!(
+        v["documents"]["project:note.md"]["missing"],
+        serde_json::json!(["project:bad.md"])
+    );
+    assert_eq!(
+        v["documents"]["project:search.md"]["backlinks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(v["duplicates"].as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn agent_is_standalone() {
+    let root = fixture("standalone");
+    fs::write(root.join("settings.json"), "broken").unwrap();
+    for lang in ["en", "ko"] {
+        for topic in ["hook", "context", "evidence", "capture"] {
+            let output = cli(&root)
+                .env("OKCTX_PROJECT", root.join("missing"))
+                .args(["agent", topic, "--lang", lang])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(!text.is_empty());
+            if topic == "hook" {
+                assert_eq!(text.lines().count(), 2);
+                assert!(text.contains("--scope project --decision off"));
+            }
+        }
+    }
+    assert!(!root.join("cache").exists());
+}

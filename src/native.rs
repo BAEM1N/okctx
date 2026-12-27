@@ -1,0 +1,317 @@
+use super::*;
+use ort::{
+    session::{OutputSelector, RunOptions, Session, SessionInputValue},
+    value::Tensor,
+};
+use std::time::Instant;
+use tokenizers::{Tokenizer, TruncationParams};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    Gemma,
+    Qwen,
+    Both,
+}
+impl Backend {
+    fn models(self) -> &'static [Model] {
+        match self {
+            Self::Gemma => &[Model::Gemma],
+            Self::Qwen => &[Model::Qwen],
+            Self::Both => &[Model::Gemma, Model::Qwen],
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Model {
+    Gemma,
+    Qwen,
+}
+impl Model {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Gemma => "gemma",
+            Self::Qwen => "qwen",
+        }
+    }
+    fn width(self) -> usize {
+        match self {
+            Self::Gemma => 768,
+            Self::Qwen => 1024,
+        }
+    }
+    fn input(self, body: &str, title: Option<&str>) -> String {
+        match (self, title) {
+            (Self::Gemma, None) => format!("task: search result | query: {body}"),
+            (Self::Gemma, Some(t)) => format!("title: {t} | text: {body}"),
+            (Self::Qwen, None) => format!(
+                "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:{body}"
+            ),
+            (Self::Qwen, Some(t)) => format!("{t}\n{body}"),
+        }
+    }
+}
+
+struct Encoder {
+    session: Session,
+    tokenizer: Tokenizer,
+    model: Model,
+}
+impl Encoder {
+    fn load(
+        runtime: &mut Option<ort::environment::Environment>,
+        model: Model,
+        folder: &Path,
+        threads: usize,
+    ) -> Result<Self> {
+        let path = env::current_exe()?
+            .with_file_name("okctx-runtime")
+            .join(format!(
+                "{}onnxruntime{}",
+                env::consts::DLL_PREFIX,
+                env::consts::DLL_SUFFIX
+            ));
+        if runtime.is_none() {
+            *runtime = Some(
+                ort::init_from(&path)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?
+                    .build()?,
+            );
+        }
+        let env = runtime.as_ref().unwrap();
+        let mut tokenizer = Tokenizer::from_file(folder.join("tokenizer.json"))
+            .map_err(anyhow::Error::from_boxed)?;
+        tokenizer
+            .with_truncation(Some(TruncationParams {
+                max_length: 256,
+                ..Default::default()
+            }))
+            .map_err(anyhow::Error::from_boxed)?;
+        let session = Session::builder(env)?
+            .with_intra_threads(threads)
+            .and_then(|s| s.with_inter_threads(1))
+            .and_then(|s| s.with_intra_op_spinning(false))
+            .and_then(|s| s.with_inter_op_spinning(false))
+            .and_then(|s| s.with_prepacking(false))
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .commit_from_file(folder.join("model_quantized.onnx"))?;
+        Ok(Self {
+            session,
+            tokenizer,
+            model,
+        })
+    }
+    fn encode(&mut self, text: &str) -> Result<Vec<f32>> {
+        let encoding = self
+            .tokenizer
+            .encode(text, true)
+            .map_err(anyhow::Error::from_boxed)?;
+        let ids: Vec<i64> = encoding.get_ids().iter().map(|&i| i.into()).collect();
+        let n = ids.len();
+        ensure!(n > 0, "empty token sequence");
+        let mut inputs: Vec<(String, SessionInputValue<'_>)> = vec![
+            (
+                "input_ids".into(),
+                Tensor::from_array(([1, n], ids))?.into(),
+            ),
+            (
+                "attention_mask".into(),
+                Tensor::from_array(([1, n], vec![1_i64; n]))?.into(),
+            ),
+        ];
+        let output = match self.model {
+            Model::Gemma => {
+                for kind in ["image", "video", "audio"] {
+                    inputs.push((
+                        format!("{kind}_features"),
+                        Tensor::from_array(([0usize, 512], Vec::<f32>::new()))?.into(),
+                    ));
+                }
+                "sentence_embedding"
+            }
+            Model::Qwen => {
+                inputs.push((
+                    "position_ids".into(),
+                    Tensor::from_array(([1, n], (0..n as i64).collect::<Vec<_>>()))?.into(),
+                ));
+                for i in 0..28 {
+                    for key in ["key", "value"] {
+                        inputs.push((
+                            format!("past_key_values.{i}.{key}"),
+                            Tensor::from_array(([1usize, 8, 0, 128], Vec::<f32>::new()))?.into(),
+                        ));
+                    }
+                }
+                "last_hidden_state"
+            }
+        };
+        let opts = RunOptions::new()?.with_outputs(OutputSelector::no_default().with(output));
+        let outputs = self.session.run_with_options(inputs, &opts)?;
+        let (_, flat) = outputs[0].try_extract_tensor::<f32>()?;
+        let width = self.model.width();
+        ensure!(
+            flat.len()
+                == if self.model == Model::Gemma {
+                    width
+                } else {
+                    width * n
+                },
+            "unexpected output shape"
+        );
+        let vector = &flat[flat.len() - width..];
+        let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+        ensure!(norm.is_finite() && norm > 0., "bad embedding norm");
+        Ok(vector.iter().map(|x| x / norm).collect())
+    }
+}
+
+pub fn model_dir() -> Result<PathBuf> {
+    Ok(env::var_os("OKCTX_MODELS")
+        .map(PathBuf::from)
+        .unwrap_or(env::home_dir().context("home")?.join(".cache/okctx")))
+}
+
+// Store normalized floats without the input string. Bound query storage to 128 slots.
+// The full digest in each slot guards against collisions and stale reads.
+fn read_vector(path: &Path, key: &blake3::Hash, width: usize) -> Option<Vec<f32>> {
+    let buf = fs::read(path).ok()?;
+    if buf.len() != 32 + 4 * width || buf[..32] != key.as_bytes()[..] {
+        return None;
+    }
+    let v: Vec<f32> = buf[32..]
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .collect();
+    let norm = v.iter().map(|x| x * x).sum::<f32>();
+    ((norm - 1.).abs() < 0.001).then_some(v)
+}
+fn write_vector(path: &Path, key: &blake3::Hash, v: &[f32]) -> Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut buf = key.as_bytes().to_vec();
+    for x in v {
+        buf.extend_from_slice(&x.to_le_bytes())
+    }
+    fs::write(&tmp, buf)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn add_scores(
+    runtime: &mut Option<ort::environment::Environment>,
+    scores: &mut [f32],
+    hits: &[Hit],
+    query: &str,
+    cache: &Path,
+    model: Model,
+    settings: &Settings,
+    refresh: bool,
+    explain: bool,
+) -> Result<()> {
+    let start = Instant::now();
+    let folder = model_dir()?.join(model.name());
+    let mut stamp = blake3::Hasher::new();
+    stamp.update(b"okctx-onnx-v1");
+    for file in [
+        "model_quantized.onnx",
+        "tokenizer.json",
+        "model_quantized.onnx_data",
+    ] {
+        if model == Model::Qwen && file.ends_with("_data") {
+            continue;
+        }
+        let p = folder.join(file);
+        let m = fs::metadata(&p).with_context(|| {
+            format!(
+                "Missing {}. Install this model or select --mode bm25",
+                p.display()
+            )
+        })?;
+        stamp.update(&m.len().to_le_bytes());
+        stamp.update(
+            &m.modified()?
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .as_nanos()
+                .to_le_bytes(),
+        );
+    }
+    let dir = cache.join(format!("native-v1-{}", model.name()));
+    fs::create_dir_all(&dir)?;
+    let mut encoder = None;
+    let mut misses = 0usize;
+    let mut get = |body: &str, title: Option<&str>| -> Result<Vec<f32>> {
+        let text = model.input(body, title);
+        let key = stamp.clone().update(text.as_bytes()).finalize();
+        let file = if title.is_none() {
+            format!("q-{}.bin", key.as_bytes()[0] % 128)
+        } else {
+            format!("{}.bin", key.to_hex())
+        };
+        let path = dir.join(file);
+        if !refresh && let Some(v) = read_vector(&path, &key, model.width()) {
+            return Ok(v);
+        }
+        if encoder.is_none() {
+            encoder = Some(Encoder::load(
+                runtime,
+                model,
+                &folder,
+                settings.threads as usize,
+            )?)
+        }
+        let v = encoder.as_mut().unwrap().encode(&text)?;
+        misses += 1;
+        if let Err(err) = write_vector(&path, &key, &v) {
+            eprintln!("vector cache: {err}");
+        }
+        Ok(v)
+    };
+    let q = get(query, None)?;
+    for (score, h) in scores.iter_mut().zip(hits) {
+        let d = get(&h.meta.description, Some(&h.meta.title))?;
+        *score += q.iter().zip(d).map(|(x, y)| x * y).sum::<f32>();
+    }
+    if explain {
+        eprintln!(
+            "{} encoded={} reused={} elapsed_ms={}",
+            model.name(),
+            misses,
+            hits.len() + 1 - misses,
+            start.elapsed().as_millis()
+        )
+    }
+    Ok(())
+}
+pub fn similarities(
+    hits: &[Hit],
+    query: &str,
+    cache: &Path,
+    settings: &Settings,
+    refresh: bool,
+    explain: bool,
+) -> Result<Vec<f32>> {
+    let models = settings.model.models();
+    let mut runtime = None;
+    let mut scores = vec![0.; hits.len()];
+    for &model in models {
+        // Each pass drops its tokenizer and ONNX session before the next pass.
+        add_scores(
+            &mut runtime,
+            &mut scores,
+            hits,
+            query,
+            cache,
+            model,
+            settings,
+            refresh,
+            explain,
+        )
+        .with_context(|| format!("{} inference", model.name()))?;
+    }
+    for s in &mut scores {
+        *s /= models.len() as f32
+    }
+    Ok(scores)
+}

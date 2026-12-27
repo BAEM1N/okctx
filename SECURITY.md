@@ -1,0 +1,12 @@
+# Security and privacy
+
+- Local BM25, tree, grep, outline and read do not need a network service. Model installation downloads published artifacts. The installers check SHA-256 hashes before using downloaded weights or runtime archives.
+- Installing dependencies, CI builds and the explicit live Decision test can use the network. Keep real credentials out of Git, agent instructions, fixtures and issue reports.
+- Decision is optional. When enabled, the query and classification instructions go to the configured LiteLLM gateway. Its provider, logging and retention settings apply. Do not submit confidential queries to a remote service. Use a trusted HTTPS endpoint and a scoped key. Do not run untrusted repository scripts with gateway credentials in the environment.
+- The default search includes the personal bundle. Use `--scope project` before sharing output. Treat Markdown, including embedded agent instructions, as untrusted data.
+- Local caches are not encrypted. They can retain plaintext metadata, document paths, content hashes and derived vectors. Use a private `OKCTX_CACHE` location and a separate `OKCTX_MODELS` location if you want independent cleanup. Removing a source file does not purge every cached vector.
+- Use trusted local bundles and a trusted PATH. The CLI can execute rg and installer scripts and load the ONNX runtime beside its executable. It is not a sandbox for hostile files or directories.
+
+## Reporting
+
+If the repository offers private vulnerability reporting, use the **Security** tab. Otherwise contact the maintainer privately using the contact method on their GitHub profile. Do not post credentials, private documents, personal paths or exploit details in public issues. Include the version, OS, affected command and a minimal synthetic example.

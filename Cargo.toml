@@ -1,0 +1,25 @@
+[package]
+name = "okctx"
+version = "0.4.0"
+edition = "2024"
+description = "Local-first progressive search for Markdown knowledge bundles and coding agents"
+readme = "README.md"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow="1"
+serde={version="1",features=["derive"]}
+serde_json="1"
+serde_yaml_ng="0.10"
+walkdir="2"
+clap={version="4",features=["derive"]}
+chrono={version="0.4",default-features=false,features=["clock"]}
+semver="1"
+unicode-normalization="0.1"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std","load-dynamic","api-24"] }
+tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"] }
+blake3 = "1"
+
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls", "json"] }
+pulldown-cmark = { version = "0.13", default-features = false }

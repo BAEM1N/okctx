@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="{{lang}}" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{heading}} · okctx {{'공식 문서' if ko else 'Docs'}}</title>
+<meta name="description" content="{{desc}}">
+<link rel="canonical" href="{{here}}">
+{% for l,link in links.items() %}<link rel="alternate" hreflang="{{l}}" href="{{link}}">
+{% endfor %}<link rel="alternate" hreflang="x-default" href="{{links.en}}">
+<meta property="og:type" content="article">
+<meta property="og:title" content="{{heading}} · okctx">
+<meta property="og:description" content="{{desc}}">
+<meta property="og:url" content="{{here}}">
+<meta property="og:locale" content="{{'ko_KR' if ko else 'en_US'}}">
+<meta property="og:site_name" content="okctx Docs">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">{{doc|tojson}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('okctx-ui')||'dark'}catch{}</script>
+<link rel="icon" href="{{prefix}}assets/logo.svg">
+<link rel="stylesheet" href="{{prefix}}assets/docs.css">
+<script defer src="search.js"></script><script defer src="{{prefix}}assets/docs.js"></script>
+</head>
+<body>
+{% set groups=['시작하기','사용 가이드','참조'] if ko else ['Getting started','Guides','Reference'] %}
+{% set find='문서 검색' if ko else 'Search docs' %}
+<a class="skip" href="#main">{{'본문으로' if ko else 'Skip to content'}}</a>
+<header><div class="bar">
+<button id="menu" aria-label="{{'메뉴' if ko else 'Menu'}}" aria-expanded="false">{{icon.menu}}</button>
+<a class="logo" href="index.html"><img alt="" width="31" height="31" src="{{prefix}}assets/logo.svg">okctx <small>Docs</small></a>
+<button id="search" aria-label="{{find}}">{{icon.search}}<span>{{find}}</span><kbd>Ctrl K</kbd></button>
+<nav class="languages" aria-label="{{'언어 선택' if ko else 'Language'}}">
+{% for l,label in [('en','EN'),('ko','한국어')] %}<a lang="{{l}}" hreflang="{{l}}" {% if l==lang %}aria-current="page" href="{{nav[pos].href}}"{% else %}href="{{other}}"{% endif %}>{{label}}</a>{% endfor %}
+</nav>
+<button id="theme" aria-label="{{'테마 전환' if ko else 'Toggle theme'}}">{{icon.sun}}{{icon.moon}}</button>
+<a class="gh" href="{{repo}}">GitHub {{icon['external-link']}}</a>
+</div></header>
+<div class="layout">
+<nav id="side" aria-label="{{'문서' if ko else 'Documentation'}}">
+{% for item in nav %}
+{% if loop.index0 in [0,3,8] %}<strong>{{groups[[0,3,8].index(loop.index0)]}}</strong>{% endif %}
+<a href="{{item.href}}" {% if pos==loop.index0 %}aria-current="page"{% endif %}>{{item.icon}}{{item.name}}</a>
+{% endfor %}
+<div class="external"><a href="{{wiki}}">{{icon['book-open']}}GitHub Wiki {{icon['external-link']}}</a><a href="{{repo}}">{{icon.code}}GitHub {{icon['external-link']}}</a></div>
+</nav>
+<main id="main">
+<div class="crumb">{{groups[0 if pos<3 else 1 if pos<8 else 2]}} {{icon['chevron-right']}} {{nav[pos].name}}</div>
+<article>
+<div class="{{'hero' if not pos else 'intro'}}">
+<h1>{{heading}}</h1>
+<p>{{desc}}</p>
+{% if not pos %}<div class="actions"><a href="installation.html">{{'설치하기' if ko else 'Install okctx'}} {{icon['arrow-right']}}</a><a href="agents.html">{{'에이전트 연결' if ko else 'Connect an agent'}}</a></div>
+{% include 'diagram.html' %}
+{% endif %}
+</div>
+{{content}}
+</article>
+<nav class="pager" aria-label="{{'이전과 다음' if ko else 'Previous and next'}}">
+{% if pos %}<a href="{{nav[pos-1].href}}">{{icon['arrow-left']}}{{nav[pos-1].name}}</a>{% endif %}
+{% if pos+1<nav|length %}<a class="next" href="{{nav[pos+1].href}}">{{nav[pos+1].name}}{{icon['arrow-right']}}</a>{% endif %}
+</nav>
+<footer>okctx v{{version}} · MIT <a href="{{source}}">{{'문서 원본' if ko else 'View source'}} {{icon['external-link']}}</a></footer>
+</main>
+<aside><strong>{{'이 페이지에서' if ko else 'On this page'}}</strong>
+{% for item in toc %}<a href="#{{item.id}}">{{item.name}}</a>{% endfor %}
+<div class="external"><a href="{{wiki}}">{{'위키에서 읽기' if ko else 'Read on Wiki'}} {{icon['external-link']}}</a></div></aside>
+</div>
+<dialog aria-label="{{find}}"><form method="dialog">{{icon.search}}<input type="search" aria-label="{{find}}" placeholder="{{find}}" autocomplete="off"><button aria-label="{{'닫기' if ko else 'Close'}}">{{icon.x}}</button></form><div id="results" aria-live="polite"></div></dialog>
+</body></html>
