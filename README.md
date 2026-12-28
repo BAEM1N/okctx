@@ -17,7 +17,9 @@ okctx separates ranking from reading. An agent can open a known section directly
 
 ## Choose features
 
-Run `okctx setup`. Type numbers separated by commas to toggle checkboxes, then press Enter to accept. On a fresh install, choose `3,4` for a model-free handoff and review workflow.
+> Ask your agent to “Read [SETUP.md](SETUP.md), show recommended okctx settings and costs, ask only what you need, then wait for my approval before installing.”
+
+Use `okctx agent setup` for interview guidance and `okctx setup --plan` for a read-only preview. In `okctx setup`, enter comma-separated numbers to toggle the displayed choices. Press Enter to review and `y` to apply.
 
 | Number | Option | Effect |
 |---|---|---|
@@ -25,6 +27,7 @@ Run `okctx setup`. Type numbers separated by commas to toggle checkboxes, then p
 | 2 | Remote Decision | Send queries to the configured gateway |
 | 3 | Handoff | Add session resumption to agent instructions |
 | 4 | Review | Check changed inputs, missing links and duplicates before closing |
+| 5 | Grep index | Build local filters on first use for repeated literal searches |
 
 ```sh
 okctx setup --yes --embedding off --decision off --handoff on --review on
@@ -149,6 +152,17 @@ We timed Windows process startup through file reads and JSON output with embeddi
 ### Agent timing
 
 When you know the title and heading, try `okctx context "Verify a release Check the version" --scope project --focus --decision off`. In six synthetic lookups using omp with DeepSeek V4.1 Flash Eco, median tool calls fell from 3 to 1, total tokens from 7,442 to 3,475.5 and completion time from 8.64 to 7.97 seconds. This small pilot used exact names. [Measurements and reproduction](RELATED.md)
+
+## Local search latency
+
+Median on Apple M1 with 10,215 KorQuAD wiki documents against `85b52c5`. We alternated 140 BM25 questions on warm streams and ran eight grep literals twice each in fresh processes. The top eight BM25 rows and top five grep matches agreed across versions.
+
+| Search | Previous | Current default | Warm filter |
+|---|---:|---:|---:|
+| SQLite BM25 | 1.703 ms | 0.729 ms | — |
+| Body grep | 68.57 ms | 15.93 ms | 14.79 ms |
+
+Building filters on an existing index took 480 ms. Maximum grep latency was 302 ms with current defaults and 15.8 ms with warm filters. These single-machine timings exclude answer generation. [Samples](bench/local-search.csv) · [Replay](bench/local_search.py) · [Fixture](bench/QA.md)
 
 ## Wiki scale benchmark
 

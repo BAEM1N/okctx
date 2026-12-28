@@ -25,6 +25,8 @@ use native::Backend;
 #[derive(Serialize, Deserialize, Clone)]
 struct Settings {
     #[serde(default)]
+    grep_index: bool,
+    #[serde(default)]
     handoff: bool,
     #[serde(default)]
     review: bool,
@@ -65,6 +67,7 @@ impl Settings {
         let mut cfg: Self = match fs::read(&path) {
             Ok(raw) => serde_json::from_slice(&raw).with_context(|| path.display().to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self {
+                grep_index: false,
                 handoff: false,
                 review: false,
                 embeddings_disabled: false,
@@ -149,6 +152,12 @@ enum Cmd {
     /// Find literal body text with ripgrep; return [id,line,preview]
     Grep {
         query: String,
+        /// Override the configured literal search backend
+        #[arg(long, value_enum)]
+        engine: Option<grep::Engine>,
+        /// Rebuild metadata and any requested body filters
+        #[arg(long)]
+        refresh: bool,
         #[arg(long)]
         under: Option<String>,
         #[arg(long, value_enum, default_value = "both")]
@@ -457,6 +466,8 @@ fn main() -> Result<()> {
         Cmd::Audit(r) => knowledge::audit(r, local, global, &cache)?,
         Cmd::Grep {
             query,
+            engine,
+            refresh,
             under,
             scope,
             limit,
@@ -472,10 +483,11 @@ fn main() -> Result<()> {
                 &query,
                 limit,
                 explain,
-                false,
+                refresh,
+                engine.unwrap_or_else(|| grep::configured(&home)),
             )?)?
         ),
-        Cmd::Setup(args) => setup::run(&home, args)?,
+        Cmd::Setup(args) => setup::run(&home, &local, args)?,
         Cmd::Decide {
             query,
             routing,

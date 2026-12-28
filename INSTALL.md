@@ -102,7 +102,9 @@ By default search checks file size and modification time. `--cached` can reuse t
 
 ## Choose features
 
-Run `okctx setup`. Type numbers separated by commas to toggle checkboxes, then press Enter to accept. On a fresh install, choose `3,4` for a model-free handoff and review workflow.
+> Ask your agent to “Read [SETUP.md](SETUP.md), show recommended okctx settings and costs, ask only what you need, then wait for my approval before installing.”
+
+Use `okctx agent setup` for interview guidance and `okctx setup --plan` for a read-only preview. In `okctx setup`, enter comma-separated numbers to toggle the displayed choices. Press Enter to review and `y` to apply.
 
 | Number | Option | Effect |
 |---|---|---|
@@ -110,6 +112,7 @@ Run `okctx setup`. Type numbers separated by commas to toggle checkboxes, then p
 | 2 | Remote Decision | Send queries to the configured gateway |
 | 3 | Handoff | Add session resumption to agent instructions |
 | 4 | Review | Check changed inputs, missing links and duplicates before closing |
+| 5 | Grep index | Build local filters on first use for repeated literal searches |
 
 ```sh
 okctx setup --yes --embedding off --decision off --handoff on --review on

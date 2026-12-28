@@ -11,6 +11,12 @@ okctx search deploy --scope project --mode bm25 --compact
 okctx grep "build ID" --scope project --explain
 ```
 
+## 본문 검색 엔진
+
+기본 `auto`는 대상이 256개 이하면 ripgrep을 시도하고, 더 많으면 Rust로 직접 읽는다. `--engine rust`와 `--engine rg`로 비교한다. rg가 없으면 Rust를 사용한다. 후보의 마크다운 본문에서 일치 줄을 확인한다.
+
+반복 검색은 `okctx grep "배포 확인" --engine indexed --explain`으로 시험한다. 첫 검색은 해당 범위를 읽고 문서당 512바이트의 필터를 SQLite에 저장한다. UTF-8 3바이트 미만은 필터를 건너뛴다. 외부 편집은 최대 60초 늦게 반영될 수 있으므로 즉시 확인하려면 `--refresh`를 붙인다. `okctx setup --grep-index on`으로 기본 사용을 켠다. 끄더라도 기존 필터는 남는다.
+
 ## 의미 검색 켜기
 
 CPU 런타임과 모델이 필요하다. setup은 사용자 설정을 저장하고 누락된 모델을 내려받는다. 처음에는 스레드 두 개로 시작한다. EmbeddingGemma 2는 약 346 MB, Qwen3-Embedding-0.6B는 약 625 MB다. `both`는 차례로 실행하고 코사인 유사도를 평균한다. 다운로드 크기와 실행 중 최대 메모리는 다르다.

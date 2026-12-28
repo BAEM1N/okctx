@@ -442,6 +442,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             limit.unwrap_or(5),
             r.explain,
             r.refresh,
+            grep::configured(home),
         )?;
         return emit(
             &r,

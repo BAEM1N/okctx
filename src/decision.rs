@@ -23,10 +23,10 @@ pub struct Options {
     #[arg(long)]
     pub decision_model: Option<String>,
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..=60000))]
-    decision_timeout_ms: Option<u64>,
+    pub(super) decision_timeout_ms: Option<u64>,
     /// Minimum probability of the selected option
     #[arg(long)]
-    decision_threshold: Option<f64>,
+    pub(super) decision_threshold: Option<f64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Router {

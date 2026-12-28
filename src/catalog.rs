@@ -127,18 +127,40 @@ fn update(
             }
         }
     }
+    // Keep corpus statistics in the same revision as the postings. Older
+    // databases acquire statistics on their next normal catalog check.
+    let rev = revision + i64::from(dirty);
+    if dirty
+        || !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lengths_v1 WHERE bundle=? AND revision=?)",
+            params![bundle, rev],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        // Twelve bytes per document in stable path order. A compact snapshot
+        // avoids joining each frequent term to full metadata at query time.
+        let mut select=tx.prepare("SELECT id,len FROM docs_v2 INDEXED BY docs_path_lengths WHERE bundle=? AND meta IS NOT NULL ORDER BY path")?;
+        let mut rows = select.query([bundle])?;
+        let mut packed = Vec::new();
+        while let Some(row) = rows.next()? {
+            packed.extend_from_slice(&row.get::<_, i64>(0)?.to_le_bytes());
+            packed.extend_from_slice(&row.get::<_, u32>(1)?.to_le_bytes());
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO lengths_v1 VALUES(?,?,?)",
+            params![bundle, rev, packed],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
 
-fn load(
+pub(crate) fn bundle_db(
     root: &Path,
     cache: &Path,
     cached: bool,
     refresh: bool,
-    prefix: &str,
-    branch: &str,
-) -> Result<Vec<Hit>> {
+) -> Result<(Connection, i64)> {
     let mut db = store::open(cache)?;
     let key = root.as_os_str().as_encoded_bytes();
     let state = |db: &Connection| {
@@ -164,6 +186,19 @@ fn load(
     if refresh || !cached || !(0..60).contains(&age) {
         update(&mut db, root, bundle, revision, refresh)?;
     }
+    Ok((db, bundle))
+}
+
+fn load(
+    root: &Path,
+    cache: &Path,
+    cached: bool,
+    refresh: bool,
+    prefix: &str,
+    branch: &str,
+) -> Result<Vec<Hit>> {
+    let (db, bundle) = bundle_db(root, cache, cached, refresh)?;
+    let key = root.as_os_str().as_encoded_bytes();
     let mut stmt=db.prepare("SELECT d.id,d.path,d.meta,d.len,b.revision FROM docs_v2 d JOIN bundles_v2 b ON d.bundle=b.id WHERE d.bundle=? AND d.meta IS NOT NULL AND substr(d.path,1,length(?2))=?2 ORDER BY d.path")?;
     let mut rows = stmt.query(params![bundle, branch])?;
     let scope = *blake3::Hasher::new()

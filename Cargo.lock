@@ -1084,6 +1084,7 @@ dependencies = [
  "blake3",
  "chrono",
  "clap",
+ "memchr",
  "ort",
  "pulldown-cmark",
  "rusqlite",

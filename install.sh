@@ -1,8 +1,22 @@
 #!/bin/sh
 set -eu
+caller=$PWD
 cd "$(dirname "$0")"
 bin=${OKCTX_BIN_DIR:-"$HOME/.local/bin"}
+for arg in "$@"; do
+  if [ "$arg" = "--plan" ]; then
+    preview=${OKCTX_BINARY:-"${CARGO_TARGET_DIR:-target}/release/okctx"}
+    if [ ! -x "$preview" ]; then
+      echo "Preview needs a built binary. Read SETUP.md first or run cargo build --release --locked." >&2
+      exit 2
+    fi
+    case "$preview" in /*) ;; *) preview="$PWD/$preview" ;; esac
+    cd "$caller"
+    exec "$preview" setup "$@"
+  fi
+done
 mkdir -p "$bin"
+case "$bin" in /*) ;; *) bin="$PWD/$bin" ;; esac
 if [ -z "${OKCTX_BINARY:-}" ]; then
   cargo build --release --locked
   OKCTX_BINARY="${CARGO_TARGET_DIR:-target}/release/okctx"
@@ -34,5 +48,6 @@ if [ "${OKCTX_SKIP_RUNTIME:-0}" != 1 ]; then
     done
   fi
 fi
+cd "$caller"
 "$bin/okctx" setup "$@"
 echo "Installed $bin/okctx. Add $bin to PATH if needed."

@@ -40,7 +40,9 @@ okctx context project:release.md --scope project --decision off --section 2
 
 ## 사용할 기능 선택
 
-`okctx setup`에서 변경할 번호를 쉼표로 구분해 입력하고 Enter로 확정합니다. 예를 들어 처음에 `3,4`를 선택하면 모델 없이 작업 인수인계와 지식 점검을 사용합니다. 기존 설정에서 번호를 다시 입력하면 해당 항목이 꺼집니다.
+> 에이전트에게 “okctx의 [SETUP.md](https://github.com/BAEM1N/okctx/blob/main/SETUP.md)를 읽고 설치를 도와줘. 추천값과 비용을 먼저 보여주고 필요한 것만 물어봐. 내가 확인한 뒤 적용해 줘.”
+
+설치 후에는 `okctx agent setup --lang ko`로 인터뷰 지침을, `okctx setup --plan`으로 저장 전 추천안을 확인합니다. `okctx setup`에서 체크 상태를 보고 바꿀 번호만 쉼표로 구분해 입력합니다. Enter로 검토하고 마지막에 `y`로 적용합니다.
 
 | 번호 | 선택 기능 | 동작 |
 |---|---|---|
@@ -48,6 +50,7 @@ okctx context project:release.md --scope project --decision off --section 2
 | 2 | 원격 Decision | 검색어를 설정한 게이트웨이로 전달 |
 | 3 | 인수인계 | 에이전트 지침에 시작 시 이어받기 추가 |
 | 4 | 문서 점검 | 종료 전 변경된 출처, 끊긴 참조, 중복 확인 |
+| 5 | 본문 검색 필터 | 대규모 위키의 반복 검색 가속. 첫 검색 시 생성 |
 
 ```sh
 okctx setup --yes --embedding off --decision off --handoff on --review on

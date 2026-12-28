@@ -605,3 +605,153 @@ fn jev_without_credentials_keeps_evidence() {
     let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data["rows"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn setup_plan_is_private_and_replayable() {
+    let root = fixture("interview");
+    fs::write(root.join("AGENTS.md"), "unexpected agent text").unwrap();
+    let preview = cli(&root)
+        .env("LITELLM_API_KEY", "unit_test_secret")
+        .env("OKCTX_MODELS", root.join("absent-models"))
+        .args([
+            "setup",
+            "--plan",
+            "--embedding",
+            "both",
+            "--decision",
+            "jev",
+        ])
+        .output()
+        .unwrap();
+    assert!(preview.status.success());
+    let raw = String::from_utf8(preview.stdout).unwrap();
+    assert!(!raw.contains("unit_test_secret") && !raw.contains("unexpected agent text"));
+    let data: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(data["proposed"]["handoff"], true);
+    assert_eq!(data["effects"]["model_download_mb_estimate"], 971);
+    assert_eq!(data["effects"]["remote_query_routing"], true);
+    assert!(
+        !root.join("cache").exists()
+            && !root.join("settings.json").exists()
+            && !root.join("absent-models").exists()
+    );
+    let data: serde_json::Value = serde_json::from_str(
+        &run(
+            &root,
+            &[
+                "setup",
+                "--plan",
+                "--review",
+                "on",
+                "--handoff",
+                "off",
+                "--grep-index",
+                "on",
+            ],
+        )
+        .0,
+    )
+    .unwrap();
+    let argv: Vec<_> = data["apply_argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let (out, _) = run(&root, &argv);
+    let cfg: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(cfg["handoff"], false);
+    assert_eq!(cfg["review"], true);
+    assert_eq!(cfg["grep_index"], true);
+    let path = root.join("settings.json");
+    let before = fs::read(&path).unwrap();
+    let again: serde_json::Value =
+        serde_json::from_str(&run(&root, &["setup", "--plan"]).0).unwrap();
+    assert_eq!(again["current"], again["proposed"]);
+    assert_eq!(before, fs::read(path).unwrap());
+    assert!(
+        !cli(&root)
+            .args(["setup", "--plan", "--yes"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn grep_index_scope_order_and_refresh() {
+    let root = fixture("indexed");
+    let dir = root.join("okf/sub");
+    fs::create_dir(&dir).unwrap();
+    let text =
+        "---\r\ntype: Note\r\ntitle: headeronly\r\n---\r\n# Heading\r\n07 월드컵 FooBar 가 a\r\n";
+    for file in ["z.md", "b.md", "a.md"] {
+        fs::write(dir.join(file), text).unwrap();
+    }
+    let args = |q: &str, engine: &str| {
+        run(
+            &root,
+            &[
+                "grep",
+                q,
+                "--engine",
+                engine,
+                "--scope",
+                "project",
+                "--under",
+                "project:sub",
+                "--explain",
+                "--limit",
+                "1",
+            ],
+        )
+    };
+    let (out, log) = args("월드컵", "indexed");
+    assert!(log.contains("indexed=3"), "{log}");
+    assert!(out.contains("project:sub/a.md\",6,"));
+    for q in ["07", "가", "a", "FOObar", "월드컵", "absent", "headeronly"] {
+        let (response, log) = args(q, "indexed");
+        assert_eq!(response, args(q, "rust").0);
+        assert_eq!(response, args(q, "rg").0);
+        assert!(log.contains("indexed=0"), "{log}");
+    }
+    assert_eq!(args("headeronly", "indexed").0.trim(), "[]");
+    fs::write(dir.join("a.md"), text.replace("FooBar", "newneedle")).unwrap();
+    let (updated, _) = run(
+        &root,
+        &[
+            "grep",
+            "newneedle",
+            "--engine",
+            "indexed",
+            "--refresh",
+            "--under",
+            "project:sub",
+        ],
+    );
+    assert!(updated.contains("project:sub/a.md"));
+    run(&root, &["setup", "--yes", "--grep-index", "on"]);
+    let (auto, explain) = run(
+        &root,
+        &[
+            "context",
+            "newneedle",
+            "--via",
+            "grep",
+            "--scope",
+            "project",
+            "--explain",
+        ],
+    );
+    assert!(auto.contains("project:sub/a.md") && explain.contains("engine=Indexed"));
+    assert!(
+        !cli(&root)
+            .args(["grep", "needle", "--under", "project:../outside"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

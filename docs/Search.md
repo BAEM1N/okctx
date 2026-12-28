@@ -11,6 +11,12 @@ okctx search deploy --scope project --mode bm25 --compact
 okctx grep "build ID" --scope project --explain
 ```
 
+## Body search engines
+
+By default, `auto` tries ripgrep for up to 256 paths and uses Rust directly above that. Compare `--engine rust` and `--engine rg`. Missing rg falls back to Rust. Matches are verified against Markdown bodies.
+
+Try `okctx grep "build ID" --engine indexed --explain` for repeated queries. The first pass reads the scope and caches a 512-byte filter per document in SQLite. Queries shorter than three UTF-8 bytes bypass filters. External edits may take up to 60 seconds to appear. Add `--refresh` to check immediately. Enable by default with `okctx setup --grep-index on`. Disabling leaves existing filters on disk.
+
 ## Add semantic search
 
 The CPU runtime and a model are required. Setup persists user preferences and downloads missing weights. Start with two threads. EmbeddingGemma 2 takes about 346 MB to download, Qwen3-Embedding-0.6B about 625 MB. Choosing `both` runs them sequentially and averages cosine similarities. These file sizes do not predict peak memory.

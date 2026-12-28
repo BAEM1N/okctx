@@ -358,3 +358,11 @@ python -m pip install numpy==2.5.5 tokenizers==0.22.2 onnxruntime==1.32.0
 python bench/compare_vectors.py "$HOME/.okctx/models" > target/vectors.csv
 python bench/report.py target/vectors.csv
 ```
+
+## Literal search design
+
+[rich fixed-string matching in ripgrep](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) works well as an optional prefilter. Repeated subprocess launches across batches can dominate large scoped searches. The Rust path reuses a [memchr finder](https://github.com/BurntSushi/memchr) for Hangul syllables, digits and spaces. Other text retains Unicode lowercasing.
+
+[Zoekt](https://github.com/sourcegraph/zoekt) and [GitHub code search](https://github.blog/engineering/architecture-optimization/the-technology-behind-githubs-new-code-search/) illustrate inverted trigram and sparse gram indexes. [SQLite FTS5](https://www.sqlite.org/fts5.html#the_trigram_tokenizer) also offers a trigram tokenizer. For a small local cache we chose a fixed-size negative filter, similar in purpose to [data skipping indexes](https://clickhouse.com/docs/concepts/features/performance/skip-indexes/skipping-indexes). This still scans signatures linearly. Collisions and long documents can force extra reads. Verify candidates against Markdown. Consider an inverted index if signature scans become dominant.
+
+BM25 reads ordered packed document IDs and lengths from SQLite and maps postings using a dense array or a sparse map. This avoids per-query row decoding without changing scores. To replay on the [large QA fixture](bench/QA.md), run `python3 bench/local_search.py target/large /path/to/85b52c5/okctx /path/to/current/okctx target/local-search.csv` using release builds and rg 16.0.0 on PATH. Use Python 3.10+ without optimization so equality assertions run.

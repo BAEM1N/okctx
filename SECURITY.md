@@ -11,3 +11,7 @@
 ## Reporting
 
 If the repository offers private vulnerability reporting, use the **Security** tab. Otherwise contact the maintainer privately using the contact method on their GitHub profile. Do not post credentials, private documents, personal paths or exploit details in public issues. Include the version, OS, affected command and a minimal synthetic example.
+
+## Optional body filters
+
+Indexed grep stores hashed byte trigrams in the local SQLite cache. They can reveal information about document contents. Protect the cache like the source. Disabling the option stops using filters but does not erase them.

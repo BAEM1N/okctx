@@ -72,6 +72,44 @@ pub fn scores(
     }
 }
 
+// Dense IDs are common after a full index. After many edits the rowid
+// range can be arbitrarily sparse, so cap the table by live row count.
+enum Positions {
+    Dense(i64, Vec<usize>),
+    Sparse(HashMap<i64, usize>),
+}
+impl Positions {
+    fn build(docs: &[(&str, i64, usize, f32)], start: usize, min: i64, max: i64) -> Self {
+        let entries = &docs[start..];
+        if let Some(span) = max.checked_sub(min).and_then(|d| usize::try_from(d).ok())
+            && span < entries.len().saturating_mul(3)
+        {
+            let mut ids = vec![usize::MAX; span + 1];
+            for (i, d) in entries.iter().enumerate() {
+                ids[(d.1 - min) as usize] = start + i;
+            }
+            Self::Dense(min, ids)
+        } else {
+            Self::Sparse(
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| (d.1, start + i))
+                    .collect(),
+            )
+        }
+    }
+    fn get(&self, id: i64) -> Option<usize> {
+        match self {
+            Self::Dense(min, table) => table
+                .get(usize::try_from(id.checked_sub(*min)?).ok()?)
+                .copied()
+                .filter(|&i| i != usize::MAX),
+            Self::Sparse(table) => table.get(&id).copied(),
+        }
+    }
+}
+
 // For a fresh full bundle, rank in one read snapshot. Only deserialize
 // the selected records. On stale or missing data use the ordinary collector.
 pub fn shortlist(
@@ -106,23 +144,22 @@ pub fn shortlist(
         }
         ensure!(root.is_dir(), "invalid bundle");
         let root = root.canonicalize()?;
-        let id: i64 = tx.query_row(
-            "SELECT id FROM bundles_v2 WHERE root=? AND unixepoch()-checked BETWEEN 0 AND 59",
-            [root.as_os_str().as_encoded_bytes()],
-            |r| r.get(0),
-        )?;
-        let mut ids = HashMap::new();
-        let mut lengths = tx.prepare(
-            "SELECT id,len FROM docs_v2 INDEXED BY docs_path_lengths WHERE bundle=? AND meta IS NOT NULL ORDER BY path",
-        )?;
-        let mut rows = lengths.query([id])?;
-        while let Some(row) = rows.next()? {
-            let doc: i64 = row.get(0)?;
-            let len = usize::try_from(row.get::<_, i64>(1)?)?;
+        let (id,packed):(i64,Vec<u8>)=tx.query_row(
+            "SELECT b.id,l.packed FROM bundles_v2 b JOIN lengths_v1 l ON l.bundle=b.id AND l.revision=b.revision WHERE b.root=? AND unixepoch()-b.checked BETWEEN 0 AND 59",
+            [root.as_os_str().as_encoded_bytes()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        ensure!(packed.len() % 12 == 0, "invalid length snapshot");
+        let start = docs.len();
+        let (mut min, mut max) = (i64::MAX, i64::MIN);
+        docs.reserve(packed.len() / 12);
+        for entry in packed.chunks_exact(12) {
+            let doc = i64::from_le_bytes(entry[..8].try_into()?);
+            let len = u32::from_le_bytes(entry[8..].try_into()?) as usize;
             total += len;
-            ids.insert(doc, docs.len());
+            min = min.min(doc);
+            max = max.max(doc);
             docs.push((prefix, doc, len, 0f32));
         }
+        let ids = Positions::build(&docs, start, min, max);
         bundles.push((id, ids));
     }
     ensure!(!bundles.is_empty(), "no bundle");
@@ -137,7 +174,7 @@ pub fn shortlist(
             while let Some(r) = rows.next()? {
                 let doc: i64 = r.get(0)?;
                 matches.push((
-                    *ids.get(&doc).context("missing document")?,
+                    ids.get(doc).context("missing document")?,
                     r.get::<_, f32>(1)?,
                 ));
             }
@@ -158,7 +195,7 @@ pub fn shortlist(
     let mut get = tx.prepare("SELECT path,meta FROM docs_v2 WHERE id=?")?;
     let mut out = vec![];
     if explain {
-        eprintln!("sqlite bm25: shortlist")
+        eprintln!("sqlite bm25: shortlist packed={}", docs.len())
     }
     for i in ranked {
         let (prefix, doc, _, score) = &docs[i];
@@ -175,4 +212,24 @@ pub fn shortlist(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dense_and_sparse_lookup_preserve_path_order() {
+        for high in [6, 5_000_000] {
+            let docs = [
+                ("global", 2, 1, 0.),
+                ("project", high, 2, 0.),
+                ("project", 4, 3, 0.),
+            ];
+            let ids = Positions::build(&docs, 1, 4, high);
+            assert_eq!(ids.get(2), None);
+            assert_eq!(ids.get(5), None);
+            assert_eq!(ids.get(high), Some(1));
+            assert_eq!(ids.get(4), Some(2));
+        }
+    }
 }
