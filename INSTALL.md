@@ -20,7 +20,7 @@ For an interactive install use `./install.ps1` without flags. If building from s
 
 ### macOS and Linux
 
-Install stable Rust (2024 edition), a C/C++ toolchain, CMake, curl, tar and a SHA-256 utility. On macOS, install Xcode Command Line Tools. On Ubuntu, use build-essential and pkg-config. For fast literal searches, install ripgrep (`rg`) on any platform.
+Install stable Rust (2024 edition), a C/C++ toolchain, CMake, curl, tar and a SHA-256 utility. On macOS, install Xcode Command Line Tools. On Ubuntu, use build-essential and pkg-config. The built-in engine handles literal searches. Install ripgrep only to use `--engine rg`.
 
 ```sh
 sh install.sh --yes --embedding off --decision off

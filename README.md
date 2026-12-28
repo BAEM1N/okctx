@@ -164,6 +164,28 @@ Median on Apple M1 with 10,215 KorQuAD wiki documents against `85b52c5`. We alte
 
 Building filters on an existing index took 480 ms. Maximum grep latency was 302 ms with current defaults and 15.8 ms with warm filters. These single-machine timings exclude answer generation. [Samples](bench/local-search.csv) · [Replay](bench/local_search.py) · [Fixture](bench/QA.md)
 
+### Built-in Rust search vs ripgrep
+
+Median milliseconds for an agent requesting the **first five body matches**. `rust` runs in process. `rg` launches ripgrep in batches of up to 256 eligible paths and verifies bodies. `indexed` reuses previously built filters.
+
+| Host | Docs | Queries | rust | rg | indexed |
+|---|---:|---|---:|---:|---:|
+| Mac M1 | 128 | All | 8.41 | 16.37 | 6.97 |
+| Mac M1 | 10,215 | 한국 · 서울 | 8.99 | 23.06 | 14.61 |
+| Mac M1 | 10,215 | Rare · absent | 240.02 | 652.55 | 14.49 |
+| Windows x64 | 128 | All | 95.39 | 402.18 | 51.73 |
+| Windows x64 | 10,215 | 한국 · 서울 | 89.69 | 836.50 | 72.97 |
+| Windows x64 | 10,215 | Rare · absent | 6,074.21 | 29,874.39 | 70.68 |
+
+The built-in engine is the default because it can stop early. Try `--engine indexed` for repeated rare lookups. **Standalone ripgrep was faster for full scans.** It searches the directory in one invocation and skips OKF validation and JSON snippets.
+
+| Full scan (10,215 docs) | okctx rust | Standalone ripgrep |
+|---|---:|---:|
+| Mac M1 | 177.20 ms | 100.39 ms |
+| Windows x64 | 5,546.93 ms | 603.46 ms |
+
+Same KorQuAD + Ko-StrategyQA fixture. Four literals (한국, 서울, 이순신 and a miss), three rounds on Mac and two on Windows. Timed through output capture in fresh processes. Top-five snippets agreed across okctx engines and first matching body lines agreed across full scans. This small sample supports within-host comparisons only. [Mac CSV](bench/grep-mac.csv) · [Windows CSV](bench/grep-win.csv) · [ripgrep 16.0.0](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) · [Python](bench/grep_compare.py)
+
 ## Wiki scale benchmark
 
 ![Median BM25 latency, tokens and top-eight hits before and after SQLite indexing at 3,593 and 17,629 pages](bench/wiki.svg)
@@ -176,7 +198,7 @@ In a separate Windows run on 17,629 pages, optimizing SQLite reads reduced media
 
 Run `okctx agent hook` and append its two output lines to `AGENTS.md` or `CLAUDE.md`. The CLI leaves existing instructions untouched.
 
-Search covers project and personal notes by default. Use `--scope project` to stay in the repository. BM25 handles Korean keywords. Use `okctx grep` for literal body text with [ripgrep](https://github.com/BurntSushi/ripgrep) or the built-in fallback.
+Search covers project and personal notes by default. Use `--scope project` to stay in the repository. BM25 handles Korean keywords. Use `okctx grep` for literal body text with the built-in Rust engine. Select [ripgrep](https://github.com/BurntSushi/ripgrep) with `--engine rg`.
 
 ## Installation
 

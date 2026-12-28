@@ -45,6 +45,6 @@ jobs:
           cargo build --locked
           export OKCTX_CONFIG="$RUNNER_TEMP/settings.json" OKCTX_BIN_DIR="$RUNNER_TEMP/bin" OKCTX_BINARY="$PWD/target/debug/okctx"
           sh install.sh --yes --embedding off --decision off
-          "$OKCTX_BIN_DIR/okctx" grep 키워드 --scope project --explain 2>&1 | grep -q 'ripgrep=true'
+          "$OKCTX_BIN_DIR/okctx" grep 키워드 --scope project --engine rg --explain 2>&1 | grep -q 'ripgrep=true'
           "$OKCTX_BIN_DIR/okctx" setup --yes --embedding gemma --decision off
           "$OKCTX_BIN_DIR/okctx" search "문서 찾기" --scope project --compact | grep -q search.md

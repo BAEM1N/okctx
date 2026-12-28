@@ -229,9 +229,19 @@ fn setup_and_grep() {
     let result = read(&["grep", "키워드", "--scope", "project"]);
     assert_eq!(result[0][0], "project:search.md");
     assert!(result[0][1].as_u64().unwrap() > 8);
+    let (_, trace) = run(&root, &["grep", "키워드", "--engine", "auto", "--explain"]);
+    assert!(trace.contains("ripgrep=false rust_fallback=false"));
     let alt = cli(&root)
         .env("PATH", "")
-        .args(["grep", "키워드", "--scope", "project", "--explain"])
+        .args([
+            "grep",
+            "키워드",
+            "--scope",
+            "project",
+            "--engine",
+            "rg",
+            "--explain",
+        ])
         .output()
         .unwrap();
     assert!(alt.status.success());

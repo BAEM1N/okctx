@@ -224,7 +224,8 @@ pub fn run(
         selected += keys.len();
         let mut pending = Vec::new();
         let mut remaining = keys.iter().filter(|v| v.1.is_some()).count();
-        let mut rg = engine == Engine::Rg || (engine == Engine::Auto && keys.len() <= 256);
+        // Bounded queries can stop before the first rg path batch finishes.
+        let mut rg = engine == Engine::Rg;
         let mut it = keys.iter().peekable();
         while it.peek().is_some() && (rows.len() < limit || remaining > 0) {
             let mut batch = Vec::new();

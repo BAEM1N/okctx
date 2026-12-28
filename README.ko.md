@@ -164,6 +164,28 @@ Apple M1에서 KorQuAD 위키 문서 10,215개로 이전 버전(`85b52c5`)과 �
 
 필터 최초 생성에는 기존 색인에서 480 ms가 들었습니다. grep 최대 시간은 현재 기본값 302 ms, 필터 재사용 15.8 ms였습니다. 단일 기기의 검색 측정이며 에이전트 답변 생성은 제외했습니다. [측정값](bench/local-search.csv) · [재현 스크립트](bench/local_search.py) · [데이터 구성](bench/QA.md)
 
+### 내장 Rust 검색과 ripgrep
+
+에이전트가 **본문 상위 5건**을 요청할 때의 중앙값(ms)입니다. `rust`는 프로세스 안에서 검색합니다. `rg`는 허용된 경로를 최대 256개씩 ripgrep에 전달하고 본문을 다시 확인합니다. `indexed`는 이미 만든 필터를 사용합니다.
+
+| 환경 | 문서 수 | 검색어 | rust | rg | indexed |
+|---|---:|---|---:|---:|---:|
+| Mac M1 | 128 | 전체 | 8.41 | 16.37 | 6.97 |
+| Mac M1 | 10,215 | 한국 · 서울 | 8.99 | 23.06 | 14.61 |
+| Mac M1 | 10,215 | 희소 · 미일치 | 240.02 | 652.55 | 14.49 |
+| Windows x64 | 128 | 전체 | 95.39 | 402.18 | 51.73 |
+| Windows x64 | 10,215 | 한국 · 서울 | 89.69 | 836.50 | 72.97 |
+| Windows x64 | 10,215 | 희소 · 미일치 | 6,074.21 | 29,874.39 | 70.68 |
+
+상위 결과를 빨리 찾는 경우 내장 검색이 유리해 기본값으로 채택했습니다. 희소한 문구를 자주 찾을 때는 `--engine indexed`를 권합니다. **전체 검색**에서는 독립 실행한 ripgrep이 빨랐습니다. 단독 실행은 디렉터리를 한 번에 검색하며 OKF 본문 검증과 JSON 발췌 생성을 생략합니다.
+
+| 전체 검색 (10,215개) | okctx rust | 단독 ripgrep |
+|---|---:|---:|
+| Mac M1 | 177.20 ms | 100.39 ms |
+| Windows x64 | 5,546.93 ms | 603.46 ms |
+
+KorQuAD와 Ko-StrategyQA로 구성한 동일한 위키에서 한국, 서울, 이순신, 미일치 문자열을 Mac 3회, Windows 2회씩 실행했습니다. 새 프로세스의 출력 수집까지 측정했습니다. 상위 5건의 발췌와 전체 문서별 첫 일치 줄이 각각 일치했습니다. 소규모 실험으로 기기별 절대 시간은 직접 비교하기 어렵습니다. [Mac CSV](bench/grep-mac.csv) · [Windows CSV](bench/grep-win.csv) · [ripgrep 16.0.0](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) · [Python](bench/grep_compare.py)
+
 ## 위키 크기별 비교
 
 ![문서가 3,593개에서 17,629개로 늘었을 때 SQLite 역색인 도입 전후의 BM25 검색 시간, 후보 응답 토큰과 상위 8개 근거 적중 수](bench/wiki-ko.svg)
@@ -176,7 +198,7 @@ Apple M1에서 KorQuAD 위키 문서 10,215개로 이전 버전(`85b52c5`)과 �
 
 `okctx agent hook --lang ko`를 실행하고 출력된 두 줄을 `AGENTS.md` 또는 `CLAUDE.md` 끝에 붙이세요. CLI가 기존 지침 파일을 직접 수정하지는 않습니다.
 
-기본 검색은 프로젝트와 개인 폴더를 함께 봅니다. 프로젝트만 검색하려면 `--scope project`를 사용하세요. 한국어 키워드는 BM25로 검색하고, 본문에 있는 정확한 문구는 `okctx grep`으로 찾습니다. [ripgrep](https://github.com/BurntSushi/ripgrep)이 없으면 내장 검색을 사용합니다.
+기본 검색은 프로젝트와 개인 폴더를 함께 봅니다. 프로젝트만 검색하려면 `--scope project`를 사용하세요. 한국어 키워드는 BM25로 검색하고, 본문에 있는 정확한 문구는 `okctx grep`으로 찾습니다. 기본값은 내장 Rust 검색입니다. [ripgrep](https://github.com/BurntSushi/ripgrep)은 `--engine rg`로 선택합니다.
 
 ## 설치
 

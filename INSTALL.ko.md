@@ -13,7 +13,7 @@
 | macOS Apple Silicon | Rust stable, Xcode Command Line Tools, CMake, curl, tar | `sh install.sh` |
 | Linux x86_64·arm64 | Rust stable, C/C++ 빌드 도구, pkg-config, CMake, curl, tar | `sh install.sh` |
 
-[공식 Rust 설치 안내](https://www.rust-lang.org/tools/install)를 참고해 stable 툴체인을 준비하세요. [ripgrep](https://github.com/BurntSushi/ripgrep#installation)을 설치하면 본문 검색에 자동으로 쓰입니다. 없으면 Rust 코드로 검색합니다.
+[공식 Rust 설치 안내](https://www.rust-lang.org/tools/install)를 참고해 stable 툴체인을 준비하세요. 기본 본문 검색은 내장 엔진을 사용합니다. `--engine rg`를 쓰려면 [ripgrep](https://github.com/BurntSushi/ripgrep#installation)을 설치하세요.
 
 ### Windows
 
