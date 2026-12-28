@@ -168,7 +168,7 @@ Building filters on an existing index took 480 ms. Maximum grep latency was 302 
 
 ### Built-in Rust search vs ripgrep
 
-The native engine streams Markdown lines and stops at the first body match. Small requests probe up to 32 paths before parallelizing. The default uses up to eight workers and preserves path order. Try `okctx grep "deploy" --threads 1 --explain` for serial execution.
+The native engine streams Markdown lines and stops at the first body match. Small requests probe up to 32 paths before parallelizing. Path order is preserved. The first comparison below measures the initial parallel reader. Try `okctx grep "deploy" --threads 1 --explain` for serial execution.
 
 **First five matches, median ms**. Previous is `050e7ee`. Indexed uses warm filters.
 
@@ -189,6 +189,19 @@ The native engine streams Markdown lines and stops at the first body match. Smal
 The first five matches for common terms were slightly slower on both hosts. Windows full scans took 1.70–2.75 seconds with the new reader. Full scans were close on Mac. Standalone ripgrep was faster on Windows. It skips OKF validation and JSON snippets. The `--engine rg` adapter passes eligible paths in batches and incurs different costs. [Earlier adapter tests and replay](RELATED.md#comparing-grep-backends)
 
 Same KorQuAD + Ko-StrategyQA fixture. Four literals (한국, 서울, 이순신 and a miss), three rounds on Mac and two on Windows. Timed through output capture in fresh processes. Checked snippets across versions and first body line numbers against rg. This small sample supports within-host comparisons only. [Mac CSV](bench/workers-mac.csv) · [Windows CSV](bench/workers-win.csv) · [ripgrep 16.0.0](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) · [Python](bench/grep_compare.py)
+
+### Linux and macOS file I/O
+
+We replayed full scans of 10,215 documents in one folder and in a three-level hierarchy. The reader opens paths relative to the bundle directory, uses file sizes to avoid extra reads and caps default concurrency at four instead of eight. Medians in ms against `a05de95`.
+
+| Host | Folder depth | Previous | Current | Standalone rg | Time saved | Samples |
+|---|---:|---:|---:|---:|---:|---|
+| Linux (WSL2) | 0 | 31.86 | 28.90 | 13.99 | 9.3% | [CSV](bench/unix-linux.csv) |
+| Linux (WSL2) | 3 | 38.27 | 29.51 | 13.93 | 22.9% | [CSV](bench/nested-linux.csv) |
+| macOS (M1) | 0 | 98.85 | 72.68 | 100.68 | 26.5% | [CSV](bench/unix-mac.csv) |
+| macOS (M1) | 3 | 98.86 | 77.05 | 107.77 | 22.1% | [CSV](bench/nested-mac.csv) |
+
+Five rounds of four literals with result and order checks. Linux used the WSL2 filesystem and rg 14.1. Mac used rg 16.0. Standalone rg skips OKF validation and JSON snippets. Compare versions within each host. [Replay](RELATED.md#unix-file-access)
 
 ## Wiki scale benchmark
 

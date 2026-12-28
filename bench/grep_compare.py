@@ -25,6 +25,11 @@ p.add_argument(
     type=Path,
     help="Compare native engines before and after a change instead of the rg adapter",
 )
+p.add_argument(
+    "--nested",
+    action="store_true",
+    help="Group the large fixture into three directory levels",
+)
 a = p.parse_args()
 wiki = a.fixture.resolve() / "wiki"
 binary = str(a.binary.resolve())
@@ -39,10 +44,22 @@ with (
     small.mkdir()
     for path in sorted(wiki.glob("*.md"))[:128]:
         shutil.copyfile(path, small / path.name)
+    if a.nested:
+        nested = tmp / "nested"
+        for i, path in enumerate(sorted(wiki.glob("*.md"))):
+            folder = (
+                nested
+                / f"topic{i // 1024:03}"
+                / f"group{i // 256:03}"
+                / f"part{i // 64:04}"
+            )
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, folder / path.name)
+        wiki = nested
     writer = csv.writer(f, lineterminator="\n")
     writer.writerow(["docs", "engine", "case", "round", "ms", "hits"])
     for root in [small, wiki]:
-        n = len(list(root.glob("*.md")))
+        n = len(list(root.rglob("*.md")))
         cache = a.cache.resolve() if root == wiki and a.cache else tmp / str(n)
         env = dict(
             os.environ,
@@ -92,13 +109,13 @@ with (
             if engine == "standalone":
                 if proc.returncode not in (0, 1):
                     raise RuntimeError(proc.stderr)
-                # QA fixture has exactly three frontmatter lines and flat ASCII file IDs.
+                # QA fixture has exactly three frontmatter lines and ASCII file IDs.
                 found = {}
                 for line in proc.stdout.splitlines():
                     path, num, _ = line.split(b":", 2)
                     if int(num) > 3:
                         found.setdefault(
-                            "project:" + Path(path.decode()).name, int(num)
+                            "project:" + Path(path.decode()).as_posix(), int(num)
                         )
                 return sorted(found.items()), ms
             proc.check_returncode()

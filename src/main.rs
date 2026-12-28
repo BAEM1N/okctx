@@ -155,7 +155,7 @@ enum Cmd {
         /// Override the configured literal search backend
         #[arg(long, value_enum)]
         engine: Option<grep::Engine>,
-        /// Maximum native file workers (1-16). Defaults to at most eight.
+        /// Maximum native file workers (1-16). Default cap is 4 on Linux/macOS, 8 elsewhere.
         #[arg(long, value_parser=clap::value_parser!(u8).range(1..=16))]
         threads: Option<u8>,
         /// Rebuild metadata and any requested body filters

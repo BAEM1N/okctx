@@ -2,6 +2,27 @@
 use super::*;
 use std::{collections::HashSet, process::Command};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "grep_io.rs"]
+mod grep_io;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use grep_io::Bundle;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+struct Bundle(PathBuf);
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl Bundle {
+    fn new(root: &Path) -> Result<Self> {
+        Ok(Self(root.to_owned()))
+    }
+    fn reader(&self, key: &str) -> Result<Option<std::io::BufReader<fs::File>>> {
+        let Some(path) = safe_path(&self.0, key) else {
+            return Ok(None);
+        };
+        Ok(Some(std::io::BufReader::new(fs::File::open(path)?)))
+    }
+}
+
 fn candidates(root: &Path, paths: &[&str], query: &str) -> Result<Option<HashSet<String>>> {
     let mut cmd = Command::new("rg");
     cmd.current_dir(root)
@@ -156,12 +177,16 @@ struct Matcher<'a> {
 impl Matcher<'_> {
     // Keep only the header and the current body line. Verify metadata before
     // reporting a hit, and only read to EOF when building a new filter.
-    fn scan(&self, root: &Path, (key, missing): &Candidate, scratch: &mut String) -> Result<Scan> {
+    fn scan(
+        &self,
+        bundle: &Bundle,
+        (key, missing): &Candidate,
+        scratch: &mut String,
+    ) -> Result<Scan> {
         use std::io::BufRead;
-        let Some(path) = safe_path(root, key) else {
+        let Some(mut reader) = bundle.reader(key)? else {
             return Ok(Scan::default());
         };
-        let mut reader = std::io::BufReader::new(fs::File::open(path)?);
         scratch.clear();
         let mut number = 0;
         loop {
@@ -255,9 +280,15 @@ pub fn run(
         needle: &needle,
         literal: literal.then(|| memchr::memmem::Finder::new(needle.as_bytes())),
     };
+    // More concurrent file opens can increase filesystem contention.
+    let cap = if cfg!(any(target_os = "macos", target_os = "linux")) {
+        4
+    } else {
+        8
+    };
     let workers = threads
         .map(usize::from)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)));
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(cap)));
     let mut pool = None;
     let mut parallel = false;
     let mut rows = Vec::new();
@@ -305,6 +336,10 @@ pub fn run(
             }
         };
         selected += keys.len();
+        if keys.is_empty() {
+            continue;
+        }
+        let bundle = Bundle::new(&root)?;
         let mut pending = Vec::new();
         let mut remaining = keys.iter().filter(|v| v.1.is_some()).count();
         let mut rg = engine == Engine::Rg;
@@ -355,7 +390,7 @@ pub fn run(
                 {
                     Ok(Scan::default())
                 } else {
-                    matcher.scan(&root, entry, buf)
+                    matcher.scan(&bundle, entry, buf)
                 }
             };
             // Indexed parallel iterators collect in input order. Keep SQLite

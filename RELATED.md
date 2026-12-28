@@ -380,3 +380,16 @@ The paired tests use the explicit backends from `10cced0` and randomize engine a
 The [ripgrep parallel search loop](https://github.com/BurntSushi/ripgrep/blob/16.0.0/crates/core/main.rs) and [buffered searcher](https://github.com/BurntSushi/ripgrep/blob/16.0.0/crates/searcher/src/searcher/mod.rs) informed the implementation. okctx already has eligible paths from SQLite. A second directory walk would duplicate that work. The native reader uses [Rayon](https://github.com/rayon-rs/rayon) for ordered batches, a reusable string per task, buffered line reads and a memchr literal prefilter. The caller commits filter updates in SQLite. Each reader needs space for the frontmatter and the longest line it encounters. A very long single line can still require substantial memory.
 
 Replay the native change with `python3 bench/grep_compare.py target/large target/release/okctx target/workers-mac.csv --before /path/to/050e7ee/okctx --rounds 3`. On Windows use .exe binaries, two rounds and a dedicated warm cache. Both binaries use the same catalog. The script replaces the rg adapter with the previous native binary, retaining independent standalone rg and warm indexed runs. It checks ordered snippets at both limits and compares all first body line numbers to standalone rg. Cases, order randomization and timing boundaries are as above. These are end-to-end CLI tests. No estimate of CPU or peak memory savings is implied.
+
+### Unix file access
+
+Use a release build of `a05de95` as the baseline and a second release build of the current checkout. Use the large fixture from [QA](bench/QA.md) on the native filesystem. Run twice per host.
+
+```sh
+python3 bench/grep_compare.py target/large target/release/okctx target/flat.csv --before /path/to/a05de95/okctx --rounds 5
+python3 bench/grep_compare.py target/large target/release/okctx target/nested.csv --before /path/to/a05de95/okctx --rounds 5 --nested
+```
+
+The nested variant copies the 10,215 Markdown files into three levels of folders with 64 files per leaf, preserving sort order. The 128-document control stays flat. Timings include process startup and output capture after catalog warmup. Read the `before_all`, `rust_all` and `standalone` rows for full scans. The four phrases and five repetitions give 20 observations per cell. Runs interleave binaries and verify exact snippets and first matching lines. Linux used WSL2 x86-64 and ripgrep 14.1.0. macOS used Apple M1 and ripgrep 16.0.0. Filesystem caches were not flushed. The measurements combine the file reader change with the lower worker cap. They do not isolate the effect of each change or measure cold storage throughput.
+
+Native search holds a bundle directory descriptor while scanning. Nested opens use [openat2](https://man7.org/linux/man-pages/man2/openat2.2.html) on Linux and O_NOFOLLOW_ANY on macOS. A component-by-component fallback checks each directory when the fast path is unavailable. Each open file is checked for regular-file type and reads are capped at its observed size. Run the query again after concurrent appends.

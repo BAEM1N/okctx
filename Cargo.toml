@@ -27,3 +27,9 @@ ureq = { version = "=3.6.0", default-features = false, features = ["rustls", "js
 pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 usearch = { version = "=2.26.6", default-features = false }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

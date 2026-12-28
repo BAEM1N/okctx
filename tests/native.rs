@@ -835,3 +835,40 @@ fn parallel_grep_preserves_path_order_lines_and_limit() {
             .success()
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn grep_does_not_follow_links_from_cached_paths() {
+    use std::os::unix::fs::symlink;
+    let root = fixture("io");
+    let bundle = root.join("okf");
+    let sub = bundle.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let text = "---\ntype: Note\n---\nneedle";
+    fs::write(sub.join("a.md"), text).unwrap();
+    fs::write(bundle.join("b.md"), text).unwrap();
+    let grep = || {
+        run(
+            &root,
+            &[
+                "grep",
+                "needle",
+                "--scope",
+                "project",
+                "--engine",
+                "rust",
+                "--explain",
+            ],
+        )
+    };
+    let (first, _) = grep();
+    assert!(first.contains("project:sub/a.md") && first.contains("project:b.md"));
+    let outside = root.join("other");
+    fs::rename(&sub, &outside).unwrap();
+    fs::rename(bundle.join("b.md"), outside.join("b.md")).unwrap();
+    symlink(&outside, &sub).unwrap();
+    symlink(outside.join("b.md"), bundle.join("b.md")).unwrap();
+    let (second, trace) = grep();
+    assert!(trace.contains("candidates=3"), "{trace}");
+    assert_eq!(second.trim(), "[]");
+}

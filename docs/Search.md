@@ -15,7 +15,7 @@ okctx grep "build ID" --scope project --explain
 
 By default, `auto` searches in process with Rust and stops at the requested limit. Compare `--engine rust` and `--engine rg`. Missing rg falls back to Rust. Matches are verified against Markdown bodies.
 
-For a small result limit the native engine tries up to 32 paths sequentially, then scans bounded groups of files with up to eight workers by default. Results stay in path order even when later files finish first. Each worker streams lines and stops at the first body match unless building a filter. A group already in progress can read beyond the requested number of results. Use `okctx grep "build ID" --threads 1 --explain` for serial execution. The per-command cap is 1–16 and does not change embedding settings or external rg threads.
+For a small result limit the native engine tries up to 32 paths sequentially, then scans bounded groups of files with up to four workers on Linux and macOS or eight on Windows by default. Results stay in path order even when later files finish first. Each worker streams lines and stops at the first body match unless building a filter. A group already in progress can read beyond the requested number of results. Use `okctx grep "build ID" --threads 1 --explain` for serial execution. The per-command cap is 1–16 and does not change embedding settings or external rg threads.
 
 Try `okctx grep "build ID" --engine indexed --explain` for repeated queries. The first pass reads the scope and caches a 512-byte filter per document in SQLite. Queries shorter than three UTF-8 bytes bypass filters. External edits may take up to 60 seconds to appear. Add `--refresh` to check immediately. Enable by default with `okctx setup --grep-index on`. Disabling leaves existing filters on disk.
 

@@ -9,6 +9,7 @@ The source repository contains integration code and pinned download scripts. Mod
 | ONNX Runtime 1.32.0 | Optional local CPU inference. The Windows ZIP includes the runtime DLL, LICENSE and ThirdPartyNotices.txt under okctx-runtime. | [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime/tree/v1.32.0) |
 | EmbeddingGemma 2 | Optional text-only quantized model | [Model card](https://huggingface.co/google/embeddinggemma-2) · [Pinned ONNX conversion](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) |
 | Qwen3-Embedding-0.6B | Optional quantized model | [Model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) · [Pinned ONNX conversion](https://huggingface.co/onnx-community/Qwen3-Embedding-0.6B-ONNX/tree/c25a394dd583836952667c12f008335071b3f43d) |
+| rustix | Directory-relative file access on Linux and macOS | [rustix](https://github.com/bytecodealliance/rustix) |
 | ripgrep | Optional external command for literal searches | [BurntSushi/ripgrep](https://github.com/BurntSushi/ripgrep) |
 
 Rust dependency versions are pinned in Cargo.lock in the source distribution. The Windows package includes a generated RUST-NOTICES.txt with dependency metadata and available license files. Check each upstream license before redistributing a modified package.
