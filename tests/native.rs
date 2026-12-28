@@ -765,3 +765,73 @@ fn grep_index_scope_order_and_refresh() {
             .success()
     );
 }
+
+#[test]
+fn parallel_grep_preserves_path_order_lines_and_limit() {
+    let root = fixture("workers");
+    let dir = root.join("okf/nested");
+    fs::create_dir(&dir).unwrap();
+    for i in (0..372).rev() {
+        let body = if i >= 95 && i % 3 == 0 {
+            "서울 FoO Kelvin\r\n서울 foo"
+        } else {
+            "no match"
+        };
+        let long = if i == 96 {
+            "x".repeat(20000)
+        } else {
+            String::new()
+        };
+        fs::write(
+            dir.join(format!("{i:03}.md")),
+            format!("\u{feff}---\r\ntype: Note\r\ntitle: 서울 foo\r\n---\r\n{long}\r\n{body}"),
+        )
+        .unwrap();
+    }
+    let scan = |q: &str, engine: &str, threads: &str, limit: &str| {
+        run(
+            &root,
+            &[
+                "grep",
+                q,
+                "--scope",
+                "project",
+                "--under",
+                "project:nested",
+                "--engine",
+                engine,
+                "--threads",
+                threads,
+                "--limit",
+                limit,
+                "--explain",
+            ],
+        )
+    };
+    let (one, trace) = scan("서울", "rust", "1", "5");
+    assert!(trace.contains("workers=1"));
+    let (many, trace) = scan("서울", "rust", "4", "5");
+    assert_eq!(one, many);
+    assert!(trace.contains("workers=4"));
+    let rows: serde_json::Value = serde_json::from_str(&one).unwrap();
+    assert_eq!(rows[0][0], "project:nested/096.md");
+    assert_eq!(rows[0][1], 6);
+    assert_eq!(rows[4][0], "project:nested/108.md");
+    let (built, trace) = scan("서울", "indexed", "4", "5");
+    assert!(trace.contains("indexed=372"), "{trace}");
+    assert_eq!(one, built);
+    for q in ["서울", "FOO", "kelvin", "missing"] {
+        let expected = scan(q, "rust", "1", "400").0;
+        assert_eq!(expected, scan(q, "rust", "4", "400").0);
+        assert_eq!(expected, scan(q, "indexed", "4", "400").0);
+    }
+    assert_eq!(scan("서울", "rust", "4", "0").0.trim(), "[]");
+    assert!(
+        !cli(&root)
+            .args(["grep", "foo", "--threads", "0"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

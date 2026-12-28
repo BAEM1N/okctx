@@ -443,6 +443,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             r.explain,
             r.refresh,
             grep::configured(home),
+            None,
         )?;
         return emit(
             &r,

@@ -20,6 +20,11 @@ p.add_argument("--rounds", type=int, default=3)
 p.add_argument(
     "--cache", type=Path, help="dedicated benchmark cache for the large fixture"
 )
+p.add_argument(
+    "--before",
+    type=Path,
+    help="Compare native engines before and after a change instead of the rg adapter",
+)
 a = p.parse_args()
 wiki = a.fixture.resolve() / "wiki"
 binary = str(a.binary.resolve())
@@ -68,13 +73,13 @@ with (
                 ]
             else:
                 cmd = [
-                    binary,
+                    str(a.before.resolve()) if engine.startswith("before") else binary,
                     "grep",
                     q,
                     "--scope",
                     "project",
                     "--engine",
-                    engine.split("_")[0],
+                    "rust" if engine.startswith("before") else engine.split("_")[0],
                     "--limit",
                     str(n if engine.endswith("_all") else 5),
                     "--explain",
@@ -105,6 +110,9 @@ with (
 
         run("indexed", queries[-1])
         engines = ["rust", "rg", "indexed", "rust_all", "standalone"]
+        if a.before:
+            engines.remove("rg")
+            engines.extend(["before", "before_all"])
         times = {k: [] for k in engines}
         for rep in range(a.rounds):
             order = list(range(len(queries)))
@@ -121,11 +129,13 @@ with (
                     rows[engine] = hits
                 if not (
                     rows["rust"]
-                    == rows["rg"]
+                    == rows["before" if a.before else "rg"]
                     == rows["indexed"]
                     == rows["rust_all"][:5]
                 ):
                     raise ValueError((n, case, "top five"))
+                if a.before and rows["before_all"] != rows["rust_all"]:
+                    raise ValueError((n, case, "all snippets"))
                 if rows["standalone"] != [(r[0], r[1]) for r in rows["rust_all"]]:
                     raise ValueError((n, case, "full set"))
         for engine, t in times.items():

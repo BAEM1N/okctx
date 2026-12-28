@@ -155,36 +155,40 @@ When you know the title and heading, try `okctx context "Verify a release Check 
 
 ## Local search latency
 
+This first experiment measures SQLite and literal search changes before parallelism. The next section covers the current reader.
+
 Median on Apple M1 with 10,215 KorQuAD wiki documents against `85b52c5`. We alternated 140 BM25 questions on warm streams and ran eight grep literals twice each in fresh processes. The top eight BM25 rows and top five grep matches agreed across versions.
 
-| Search | Previous | Current default | Warm filter |
+| Search | Previous | Updated | Warm filter |
 |---|---:|---:|---:|
 | SQLite BM25 | 1.703 ms | 0.729 ms | — |
 | Body grep | 68.57 ms | 15.93 ms | 14.79 ms |
 
-Building filters on an existing index took 480 ms. Maximum grep latency was 302 ms with current defaults and 15.8 ms with warm filters. These single-machine timings exclude answer generation. [Samples](bench/local-search.csv) · [Replay](bench/local_search.py) · [Fixture](bench/QA.md)
+Building filters on an existing index took 480 ms. Maximum grep latency was 302 ms after the change and 15.8 ms with warm filters. These single-machine timings exclude answer generation. [Samples](bench/local-search.csv) · [Replay](bench/local_search.py) · [Fixture](bench/QA.md)
 
 ### Built-in Rust search vs ripgrep
 
-Median milliseconds for an agent requesting the **first five body matches**. `rust` runs in process. `rg` launches ripgrep in batches of up to 256 eligible paths and verifies bodies. `indexed` reuses previously built filters.
+The native engine streams Markdown lines and stops at the first body match. Small requests probe up to 32 paths before parallelizing. The default uses up to eight workers and preserves path order. Try `okctx grep "deploy" --threads 1 --explain` for serial execution.
 
-| Host | Docs | Queries | rust | rg | indexed |
+**First five matches, median ms**. Previous is `050e7ee`. Indexed uses warm filters.
+
+| Host | Docs | Queries | Previous | Current | Indexed |
 |---|---:|---|---:|---:|---:|
-| Mac M1 | 128 | All | 8.41 | 16.37 | 6.97 |
-| Mac M1 | 10,215 | 한국 · 서울 | 8.99 | 23.06 | 14.61 |
-| Mac M1 | 10,215 | Rare · absent | 240.02 | 652.55 | 14.49 |
-| Windows x64 | 128 | All | 95.39 | 402.18 | 51.73 |
-| Windows x64 | 10,215 | 한국 · 서울 | 89.69 | 836.50 | 72.97 |
-| Windows x64 | 10,215 | Rare · absent | 6,074.21 | 29,874.39 | 70.68 |
+| Mac M1 | 128 | All | 8.55 | 8.20 | 6.70 |
+| Mac M1 | 10,215 | 한국 · 서울 | 8.93 | 9.20 | 14.91 |
+| Mac M1 | 10,215 | Rare · absent | 239.69 | 99.42 | 14.50 |
+| Windows x64 | 128 | All | 176.96 | 127.13 | 79.97 |
+| Windows x64 | 10,215 | 한국 · 서울 | 101.67 | 116.77 | 124.20 |
+| Windows x64 | 10,215 | Rare · absent | 8,873.59 | 2,597.64 | 88.54 |
 
-The built-in engine is the default because it can stop early. Try `--engine indexed` for repeated rare lookups. **Standalone ripgrep was faster for full scans.** It searches the directory in one invocation and skips OKF validation and JSON snippets.
+| Full scan (10,215 docs) | Previous | Current | Standalone ripgrep |
+|---|---:|---:|---:|
+| Mac M1 | 178.42 ms | 99.00 ms | 100.65 ms |
+| Windows x64 | 8,203.07 ms | 2,049.00 ms | 1,089.64 ms |
 
-| Full scan (10,215 docs) | okctx rust | Standalone ripgrep |
-|---|---:|---:|
-| Mac M1 | 177.20 ms | 100.39 ms |
-| Windows x64 | 5,546.93 ms | 603.46 ms |
+The first five matches for common terms were slightly slower on both hosts. Windows full scans took 1.70–2.75 seconds with the new reader. Full scans were close on Mac. Standalone ripgrep was faster on Windows. It skips OKF validation and JSON snippets. The `--engine rg` adapter passes eligible paths in batches and incurs different costs. [Earlier adapter tests and replay](RELATED.md#comparing-grep-backends)
 
-Same KorQuAD + Ko-StrategyQA fixture. Four literals (한국, 서울, 이순신 and a miss), three rounds on Mac and two on Windows. Timed through output capture in fresh processes. Top-five snippets agreed across okctx engines and first matching body lines agreed across full scans. This small sample supports within-host comparisons only. [Mac CSV](bench/grep-mac.csv) · [Windows CSV](bench/grep-win.csv) · [ripgrep 16.0.0](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) · [Python](bench/grep_compare.py)
+Same KorQuAD + Ko-StrategyQA fixture. Four literals (한국, 서울, 이순신 and a miss), three rounds on Mac and two on Windows. Timed through output capture in fresh processes. Checked snippets across versions and first body line numbers against rg. This small sample supports within-host comparisons only. [Mac CSV](bench/workers-mac.csv) · [Windows CSV](bench/workers-win.csv) · [ripgrep 16.0.0](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) · [Python](bench/grep_compare.py)
 
 ## Wiki scale benchmark
 

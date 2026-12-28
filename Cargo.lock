@@ -1087,6 +1087,7 @@ dependencies = [
  "memchr",
  "ort",
  "pulldown-cmark",
+ "rayon",
  "rusqlite",
  "semver",
  "serde",

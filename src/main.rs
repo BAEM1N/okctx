@@ -155,6 +155,9 @@ enum Cmd {
         /// Override the configured literal search backend
         #[arg(long, value_enum)]
         engine: Option<grep::Engine>,
+        /// Maximum native file workers (1-16). Defaults to at most eight.
+        #[arg(long, value_parser=clap::value_parser!(u8).range(1..=16))]
+        threads: Option<u8>,
         /// Rebuild metadata and any requested body filters
         #[arg(long)]
         refresh: bool,
@@ -467,6 +470,7 @@ fn main() -> Result<()> {
         Cmd::Grep {
             query,
             engine,
+            threads,
             refresh,
             under,
             scope,
@@ -485,6 +489,7 @@ fn main() -> Result<()> {
                 explain,
                 refresh,
                 engine.unwrap_or_else(|| grep::configured(&home)),
+                threads,
             )?)?
         ),
         Cmd::Setup(args) => setup::run(&home, &local, args)?,
