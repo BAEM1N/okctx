@@ -10,6 +10,7 @@
 | `setup` | 모델, CPU 스레드와 원격 판단을 설정한다. |
 | `context` | 출력량을 제한한 JSON 객체 한 개를 받는다. |
 | `tree` · `search` · `grep` | 폴더 탐색, 메타데이터 검색, 본문 문구 검색을 한다. |
+| `watch` | 현재 터미널에서 문서 변경을 감지한다. `--once`는 한 번 대조하고 종료한다. [자세히](Search-KO.md) |
 | `outline` · `read` | 절 번호를 확인하거나 Markdown 원문을 읽는다. |
 | `template` · `capture` | 빈 양식을 만들거나 메모를 변환한다. |
 | `audit` | 참조 및 중복 후보를 살핀다. |

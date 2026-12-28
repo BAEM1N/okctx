@@ -114,7 +114,7 @@ fn checklist(args: &mut Setup, cfg: &Settings, current: Embedding) -> Result<()>
             "원격 판단 / Decision (sends queries to LiteLLM)",
             "시작 시 인수인계 / Resume handoffs",
             "종료 시 문서 점검 / Review on finish",
-            "반복 본문 검색 / Grep filters (512 B/document, cached up to 60s)",
+            "반복 본문 검색 / Trigram index (~512 B/document + SQLite overhead)",
         ]
         .iter()
         .enumerate()
@@ -466,7 +466,7 @@ fn plan(
         );
     }
     if index {
-        warnings.push("Body-derived filters use 512 bytes per document plus SQLite overhead. Use --refresh after external edits.");
+        warnings.push("Hashed trigram filters use about 512 bytes per document plus SQLite overhead. Use watch for external edits or --refresh for a full rebuild.");
     }
     let result = json!({
         "schema":1,"kind":"setup_plan","first_install":first,

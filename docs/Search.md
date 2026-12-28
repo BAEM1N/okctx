@@ -19,6 +19,19 @@ For a small result limit the native engine tries up to 32 paths sequentially, th
 
 Try `okctx grep "build ID" --engine indexed --explain` for repeated queries. The first pass reads the scope and caches a 512-byte filter per document in SQLite. Queries shorter than three UTF-8 bytes bypass filters. External edits may take up to 60 seconds to appear. Add `--refresh` to check immediately. Enable by default with `okctx setup --grep-index on`. Disabling leaves existing filters on disk.
 
+## Trigram postings and local change detection
+
+The indexed engine hashes overlapping three-byte sequences of lowercased UTF-8 body text. Once 128 filters are available, it groups up to 512 documents and reads bitmaps for the query grams. Small batches and recent changes retain per-document filters. Existing filters convert on first use. Hash collisions can yield extra candidates, so okctx verifies lines against Markdown. With `--explain`, `trigram_segments` counts groups and `posting_bytes` counts requested bitmap bytes. Physical disk reads can differ.
+
+```sh
+okctx watch --once
+okctx watch --scope project --debounce-ms 150
+```
+
+The first command compares file sizes and modification times once. The second runs in the foreground and batches filesystem events to update changed metadata and BM25 postings. Search from another terminal using the same cache. Removed documents leave the candidate set immediately after the update. The next indexed search builds missing body filters. Directory moves or reported event loss trigger catalog reconciliation. If a missed edit preserved size and modification time, force a rebuild with `grep --refresh`.
+
+Watch defaults to the project. Select `--scope global` or `--scope both` for other scopes. Only bundles present at startup are watched. Each JSON line reports `ready`, `delta`, `reconciled` or `checked` with a revision. Stop with Ctrl+C. Installation registers no background service.
+
 ## Add semantic search
 
 The CPU runtime and a model are required. Setup persists user preferences and downloads missing weights. Start with two threads. EmbeddingGemma 2 takes about 346 MB to download, Qwen3-Embedding-0.6B about 625 MB. Choosing `both` runs them sequentially and averages cosine similarities. These file sizes do not predict peak memory.

@@ -101,48 +101,14 @@ fn possible(bits: &[u8], required: &[usize]) -> bool {
 }
 
 type Candidate = (String, Option<i64>);
-fn paths(
-    db: &rusqlite::Connection,
-    bundle: i64,
-    branch: &str,
-    indexed: bool,
-    required: &[usize],
-) -> Result<Vec<Candidate>> {
-    let mut stmt=db.prepare(if indexed{
-        "SELECT d.path,d.id,g.bits FROM docs_v2 d LEFT JOIN grep_v1 g ON g.doc=d.id
-        WHERE d.bundle=?1 AND d.meta IS NOT NULL AND substr(d.path,1,length(?2))=?2 ORDER BY d.path"
-    }else{
-        "SELECT path FROM docs_v2 WHERE bundle=?1 AND meta IS NOT NULL AND substr(path,1,length(?2))=?2 ORDER BY path"
-    })?;
-    let mut rows = stmt.query(rusqlite::params![bundle, branch])?;
-    let mut out = vec![];
-    while let Some(r) = rows.next()? {
-        let mut pending = None;
-        if indexed {
-            if let rusqlite::types::ValueRef::Blob(bytes) = r.get_ref(2)? {
-                if !possible(bytes, required) {
-                    continue;
-                }
-            } else {
-                pending = Some(r.get(1)?);
-            }
-        }
-        out.push((r.get(0)?, pending));
-    }
-    Ok(out)
-}
-fn save(db: &mut rusqlite::Connection, batch: &[(i64, [u8; BYTES])]) -> Result<()> {
-    let tx = db.transaction()?;
-    {
-        let mut stmt = tx.prepare(
-            "INSERT OR IGNORE INTO grep_v1(doc,bits) SELECT id,?2 FROM docs_v2 WHERE id=?1",
-        )?;
-        for (id, bits) in batch {
-            stmt.execute(rusqlite::params![id, &bits[..]])?;
-        }
-    }
-    tx.commit()?;
-    Ok(())
+#[path = "trigram.rs"]
+mod trigram;
+
+fn paths(db: &rusqlite::Connection, bundle: i64, branch: &str) -> Result<Vec<Candidate>> {
+    let mut stmt=db.prepare("SELECT path FROM docs_v2 WHERE bundle=?1 AND meta IS NOT NULL AND substr(path,1,length(?2))=?2 ORDER BY path")?;
+    Ok(stmt
+        .query_map(rusqlite::params![bundle, branch], |r| Ok((r.get(0)?, None)))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 fn safe_path(root: &Path, key: &str) -> Option<PathBuf> {
     if !eligible(Path::new(key)) || key.contains([':', '\\']) {
@@ -309,10 +275,15 @@ pub fn run(
             .as_deref()
             .and_then(|b| b.strip_prefix(prefix))
             .unwrap_or("");
-        let loaded = catalog::bundle_db(&root, cache, !refresh, refresh).and_then(|(db, id)| {
-            let keys = paths(&db, id, sub, indexed, &required)?;
-            Ok((Some(db), keys))
-        });
+        let loaded =
+            catalog::bundle_db(&root, cache, !refresh, refresh).and_then(|(mut db, id)| {
+                let keys = if indexed {
+                    trigram::lookup(&mut db, id, sub, &required, explain)?
+                } else {
+                    paths(&db, id, sub)?
+                };
+                Ok((Some((db, id)), keys))
+            });
         let (mut db, keys) = match loaded {
             Ok(value) => value,
             Err(e) => {
@@ -444,8 +415,8 @@ pub fn run(
             }
             start = end;
             if (pending.len() >= 256 || remaining == 0) && !pending.is_empty() {
-                if let Some(conn) = db.as_mut()
-                    && let Err(e) = save(conn, &pending)
+                if let Some((conn, id)) = db.as_mut()
+                    && let Err(e) = trigram::save(conn, *id, &pending)
                 {
                     eprintln!("grep cache: {e}");
                     db = None;

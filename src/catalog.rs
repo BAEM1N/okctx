@@ -52,22 +52,97 @@ fn scan(root: &Path, old: &mut HashMap<String, (i64, i64)>, refresh: bool) -> Re
             old.insert(key, (0, 0));
             continue;
         }
-        let raw = fs::read_to_string(path).with_context(|| key.clone())?;
-        let meta = match parse(&raw, &key) {
-            Ok(doc) => doc.map(|d| d.0),
-            Err(_) => {
-                eprintln!("invalid YAML: {key}");
-                None
-            }
-        };
-        changed.push(Change {
-            path: key,
-            modified,
-            size,
-            meta,
-        });
+        changed.push(read_change(path, key, modified, size)?);
     }
     Ok(changed)
+}
+
+fn read_change(path: &Path, key: String, modified: i64, size: i64) -> Result<Change> {
+    let raw = fs::read_to_string(path).with_context(|| key.clone())?;
+    let meta = match parse(&raw, &key) {
+        Ok(doc) => doc.map(|d| d.0),
+        Err(_) => {
+            eprintln!("invalid YAML: {key}");
+            None
+        }
+    };
+    Ok(Change {
+        path: key,
+        modified,
+        size,
+        meta,
+    })
+}
+
+// Events force a re-read even when a tool preserved mtime and file size.
+// Partial updates never postpone the normal full reconciliation deadline.
+pub(crate) fn delta(
+    root: &Path,
+    cache: &Path,
+    paths: &std::collections::BTreeSet<PathBuf>,
+) -> Result<usize> {
+    let mut db = store::open(cache)?;
+    let (bundle, revision): (i64, i64) = db.query_row(
+        "SELECT id,revision FROM bundles_v2 WHERE root=?",
+        [root.as_os_str().as_encoded_bytes()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut changes = Vec::new();
+    let mut deleted = Vec::new();
+    for path in paths {
+        let relative = path.strip_prefix(root)?;
+        let visible = relative.components().all(|c| {
+            matches!(c,std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.'))
+        });
+        if !eligible(relative) || !visible {
+            continue;
+        }
+        let key = relative
+            .to_str()
+            .context("non-UTF8 path")?
+            .replace('\\', "/");
+        let mut current = root.to_owned();
+        let mut valid = true;
+        for component in relative.components() {
+            current.push(component);
+            match current.symlink_metadata() {
+                Ok(m) if m.is_symlink() => {
+                    valid = false;
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    valid = false;
+                    break;
+                }
+                Err(e) => return Err(e.into()),
+                Ok(m) if current == *path && !m.is_file() => {
+                    valid = false;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if !valid {
+            deleted.push(key);
+            continue;
+        }
+        if !path.canonicalize()?.starts_with(root) {
+            deleted.push(key);
+            continue;
+        }
+        let m = path.metadata()?;
+        let modified = m
+            .modified()?
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|t| t.as_nanos() as i64)
+            .unwrap_or(i64::MIN);
+        changes.push(read_change(path, key, modified, i64::try_from(m.len())?)?);
+    }
+    let n = changes.len() + deleted.len();
+    if n > 0 {
+        apply(&mut db, bundle, revision, changes, deleted, false)?;
+    }
+    Ok(n)
 }
 
 fn update(
@@ -87,15 +162,32 @@ fn update(
         })?
         .collect::<rusqlite::Result<_>>()?;
     let changes = scan(root, &mut old, refresh)?;
+    apply(
+        db,
+        bundle,
+        revision,
+        changes,
+        old.into_keys().collect(),
+        true,
+    )
+}
+fn apply(
+    db: &mut Connection,
+    bundle: i64,
+    revision: i64,
+    changes: Vec<Change>,
+    deleted: Vec<String>,
+    full: bool,
+) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let dirty = !changes.is_empty() || !old.is_empty();
-    ensure!(tx.execute("UPDATE bundles_v2 SET checked=unixepoch(), revision=revision+? WHERE id=? AND revision=?",params![dirty,bundle,revision])?==1,"concurrent index change");
+    let dirty = !changes.is_empty() || !deleted.is_empty();
+    ensure!(tx.execute("UPDATE bundles_v2 SET checked=CASE WHEN ? THEN unixepoch() ELSE checked END, revision=revision+? WHERE id=? AND revision=?",params![full,dirty,bundle,revision])?==1,"concurrent index change");
     {
         let mut del = tx.prepare("DELETE FROM docs_v2 WHERE bundle=? AND path=?")?;
         let mut put =
             tx.prepare("INSERT INTO docs_v2(bundle,path,mtime,size,meta,len) VALUES(?,?,?,?,?,?)")?;
         let mut term = tx.prepare("INSERT INTO terms_v2(bundle,term,doc,tf) VALUES(?,?,?,?)")?;
-        for path in old.keys() {
+        for path in deleted {
             del.execute(params![bundle, path])?;
         }
         for change in changes {

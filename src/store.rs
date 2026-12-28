@@ -16,6 +16,15 @@ pub fn open(cache: &Path) -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS docs_path_lengths ON docs_v2(bundle,path,len) WHERE meta IS NOT NULL;
         CREATE INDEX IF NOT EXISTS terms_by_doc ON terms_v2(doc);
         CREATE TABLE IF NOT EXISTS grep_v1(doc INTEGER PRIMARY KEY REFERENCES docs_v2(id) ON DELETE CASCADE, bits BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS trigram_roots(bundle INTEGER PRIMARY KEY REFERENCES bundles_v2(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS trigram_segments(id INTEGER PRIMARY KEY,bundle INTEGER NOT NULL,width INTEGER NOT NULL,planes BLOB NOT NULL);
+        CREATE INDEX IF NOT EXISTS trigram_bundle ON trigram_segments(bundle);
+        CREATE TABLE IF NOT EXISTS trigram_docs(doc INTEGER PRIMARY KEY REFERENCES docs_v2(id) ON DELETE CASCADE,bundle INTEGER NOT NULL,segment INTEGER,slot INTEGER);
+        CREATE UNIQUE INDEX IF NOT EXISTS trigram_slot ON trigram_docs(bundle,segment,slot);
+        CREATE TRIGGER IF NOT EXISTS trigram_add AFTER INSERT ON docs_v2 WHEN NEW.meta IS NOT NULL AND EXISTS(SELECT 1 FROM trigram_roots WHERE bundle=NEW.bundle)
+        BEGIN INSERT INTO trigram_docs(doc,bundle) VALUES(NEW.id,NEW.bundle); END;
+        CREATE TRIGGER IF NOT EXISTS trigram_prune AFTER DELETE ON trigram_docs WHEN OLD.segment IS NOT NULL AND NOT EXISTS(SELECT 1 FROM trigram_docs WHERE bundle=OLD.bundle AND segment=OLD.segment)
+        BEGIN DELETE FROM trigram_segments WHERE id=OLD.segment; END;
         CREATE TABLE IF NOT EXISTS lengths_v1(bundle INTEGER PRIMARY KEY REFERENCES bundles_v2(id) ON DELETE CASCADE,revision INTEGER NOT NULL,packed BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS decisions_v2(digest BLOB PRIMARY KEY, created INTEGER NOT NULL, answer TEXT NOT NULL) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS decision_age ON decisions_v2(created DESC,digest);

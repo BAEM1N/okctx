@@ -15,14 +15,14 @@ Start in the user's project. Offer **recommended settings** or **custom choices*
 | Decision | off | Routing sends only the query to the configured gateway. Get approval before selecting Jev, Gemini, OpenAI or a custom alias. Separate `--evidence jev` also sends an excerpt. |
 | Handoff | on if agent instructions detected | Resume previous work across sessions. |
 | Review | off | Check changed sources, links and duplicates at close. |
-| Grep index | off | Repeated literal searches on a large wiki. First scan and 512 bytes per document plus SQLite overhead. |
+| Grep index | off | Repeated literal searches on a large wiki. First scan and about 512 bytes per document plus SQLite overhead. Run `okctx watch` separately for live updates. |
 
 ## 한국어
 
 사용자의 프로젝트에서 **추천값으로 진행**할지 **직접 선택**할지 먼저 묻습니다. 실행 파일과 설정 저장 위치를 안내합니다. 채팅으로 키를 요청하지 않습니다.
 
 1. 실행 파일이 없으면 아래 기준으로 먼저 인터뷰합니다. 이미 있다면 `okctx agent setup --lang ko`와 `okctx setup --plan`을 실행합니다. Windows 압축 패키지는 `.\install.ps1 -Plan`, macOS/Linux는 빌드 후 `sh install.sh --plan`으로 설치·설정 저장·모델 다운로드 없이 확인할 수 있습니다.
-2. 기존 설정은 유지합니다. 새 설치에서는 로컬 키워드 검색으로 시작하고 에이전트 지침이 감지되면 인수인계를 추천합니다. 의미 검색이 필요하면 Gemma 약 346MB 또는 Qwen 약 625MB를 제안합니다. 두 모델을 쓰면 연산량과 저장 공간이 늘어납니다. 검색 경로를 정할 때는 설정한 게이트웨이에 검색어만 보냅니다. 이 전송에 동의한 경우에만 Decision 제공자를 고릅니다. 별도 옵션인 `--evidence jev`를 쓰면 본문 발췌도 전송합니다. 종료 시 문서 점검과 반복 본문 검색용 필터는 선택 사항입니다. 필터는 최초 스캔과 문서당 512바이트에 SQLite 부가 공간이 듭니다.
+2. 기존 설정은 유지합니다. 새 설치에서는 로컬 키워드 검색으로 시작하고 에이전트 지침이 감지되면 인수인계를 추천합니다. 의미 검색이 필요하면 Gemma 약 346MB 또는 Qwen 약 625MB를 제안합니다. 두 모델을 쓰면 연산량과 저장 공간이 늘어납니다. 검색 경로를 정할 때는 설정한 게이트웨이에 검색어만 보냅니다. 이 전송에 동의한 경우에만 Decision 제공자를 고릅니다. 별도 옵션인 `--evidence jev`를 쓰면 본문 발췌도 전송합니다. 종료 시 문서 점검과 반복 본문 검색용 필터는 선택 사항입니다. 필터는 최초 스캔과 문서당 약 512바이트에 SQLite 부가 공간이 듭니다. 실시간 변경 감지는 별도 터미널에서 `okctx watch`를 실행합니다.
 3. 미정인 항목만 묻고 선택한 옵션으로 다시 미리 봅니다. 변경 전후, 다운로드 예상량, 외부 전송, 캐시 비용과 경고를 보여주고 승인을 받습니다. 설치된 CLI는 승인한 `apply_argv` 배열을 그대로 실행합니다. 문자열로 이어서 셸에 넘기지 않습니다. 첫 설치는 [설치 안내](INSTALL.ko.md)에 따라 아래 예시를 승인한 값으로 바꿔 실행합니다. 소스 설치는 기본적으로 CPU 런타임도 내려받습니다.
 4. `okctx config`로 결과를 확인하고 `okctx agent hook`을 보여줍니다. 기존 프로젝트 지침 수정은 별도 동의를 받습니다.
 

@@ -10,6 +10,7 @@
 | `setup` | Choose models, CPU threads and routing. |
 | `context` | One JSON object with bounded output. |
 | `tree` · `search` · `grep` | Browse folders, rank metadata or find literal body text. |
+| `watch` | Monitor Markdown edits in the foreground. Use `--once` to reconcile the catalog and exit. [Details](Search.md) |
 | `outline` · `read` | List numbered headings or read original Markdown. |
 | `template` · `capture` | Generate a skeleton or convert a Markdown note. |
 | `audit` | Review references and possible duplicates. |

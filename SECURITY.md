@@ -14,4 +14,4 @@ If the repository offers private vulnerability reporting, use the **Security** t
 
 ## Optional body filters
 
-Indexed grep stores hashed byte trigrams in the local SQLite cache. They can reveal information about document contents. Protect the cache like the source. Disabling the option stops using filters but does not erase them.
+Indexed grep stores hashed byte trigrams in the local SQLite cache. They can reveal information about document contents. Protect the cache like the source. Disabling the option stops using filters but does not erase them. Removed document slots stop matching immediately after reconciliation. Their derived bits may persist until the entire segment is retired. The watch command runs locally in the foreground.

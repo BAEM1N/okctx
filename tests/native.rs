@@ -872,3 +872,135 @@ fn grep_does_not_follow_links_from_cached_paths() {
     assert!(trace.contains("candidates=3"), "{trace}");
     assert_eq!(second.trim(), "[]");
 }
+
+#[test]
+fn trigram_delta_and_reconciliation() {
+    let root = fixture("trigram-delta");
+    let dir = root.join("okf/sub");
+    fs::create_dir(&dir).unwrap();
+    for i in 0..155 {
+        fs::write(
+            dir.join(format!("{i:03}.md")),
+            format!("---\ntype: Note\ntitle: 메타\n---\n문서-{i:03}\n"),
+        )
+        .unwrap();
+    }
+    let grep = |term: &str, engine: &str| {
+        run(
+            &root,
+            &[
+                "grep",
+                term,
+                "--engine",
+                engine,
+                "--under",
+                "project:sub",
+                "--explain",
+            ],
+        )
+    };
+    let check = |term: &str| {
+        let (actual, trace) = grep(term, "indexed");
+        assert!(!trace.contains("unavailable"), "{trace}");
+        assert_eq!(actual, grep(term, "rust").0);
+        (actual, trace)
+    };
+    assert!(check("문서-001").1.contains("indexed=155 "));
+    let (_, log) = check("문서-154");
+    assert!(
+        log.contains("trigram_segments=1 ") && log.contains("indexed=0 "),
+        "{log}"
+    );
+    fs::remove_file(dir.join("000.md")).unwrap();
+    fs::rename(dir.join("001.md"), dir.join("renamed.md")).unwrap();
+    fs::write(
+        dir.join("002.md"),
+        "---\ntype: Topic\ntitle: freshmetadata\n---\nnew keyword\n",
+    )
+    .unwrap();
+    run(&root, &["watch", "--once"]);
+    let (out, trace) = check("new keyword");
+    assert!(
+        out.contains("002.md") && trace.contains("indexed=2 "),
+        "{trace}"
+    );
+    assert!(check("문서-001").0.contains("renamed.md"));
+    assert_eq!(check("문서-000").0.trim(), "[]");
+    assert_eq!(check("문서-002").0.trim(), "[]");
+    assert!(
+        run(
+            &root,
+            &[
+                "search",
+                "freshmetadata",
+                "--scope",
+                "project",
+                "--mode",
+                "bm25"
+            ]
+        )
+        .0
+        .contains("002.md")
+    );
+    fs::rename(&dir, root.join("archived")).unwrap();
+    run(&root, &["watch", "--once"]);
+    let (out, log) = check("new keyword");
+    assert_eq!(out.trim(), "[]");
+    assert!(log.contains("trigram_segments=0 "), "{log}");
+}
+
+#[test]
+fn watch_preserves_same_timestamp_edits() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::Duration;
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let root = fixture("watch-live");
+    let file = root.join("okf/example.md");
+    let note = |s: &str| format!("---\ntype: Note\ntitle: {s}\n---\n{s}\n");
+    fs::write(&file, note("oldword")).unwrap();
+    let time = file.metadata().unwrap().modified().unwrap();
+    let grep = |q: &str| run(&root, &["grep", q, "--engine", "indexed"]).0;
+    assert!(grep("oldword").contains("example.md"));
+    let mut guard = Guard(
+        cli(&root)
+            .args(["watch", "--debounce-ms", "75"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = guard.0.stdout.take().unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let event = || recv.recv_timeout(Duration::from_secs(12)).unwrap();
+    assert!(event().contains("\"ready\""));
+    fs::write(&file, note("newword")).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let mut changed = false;
+    for _ in 0..4 {
+        let msg = event();
+        if msg.contains("\"delta\"") && grep("newword").contains("example.md") {
+            changed = true;
+            break;
+        }
+    }
+    assert!(changed);
+    assert_eq!(grep("oldword").trim(), "[]");
+}

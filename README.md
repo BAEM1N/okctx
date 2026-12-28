@@ -155,6 +155,30 @@ When you know the title and heading, try `okctx context "Verify a release Check 
 
 ## Local search latency
 
+### Trigram postings and change detection
+
+For repeated searches use `--engine indexed`. okctx intersects the relevant SQLite bitmaps and checks matches against Markdown. Existing filters convert on first use.
+
+```sh
+okctx grep "build ID" --engine indexed --explain
+okctx watch --once
+okctx watch --scope project
+```
+
+`--once` compares sizes and modification times once. The last command monitors edits, additions, renames and deletions in the foreground. Search from another terminal. Changed body filters rebuild at the next indexed query. [Usage](docs/Search.md)
+
+Compared with the per-document filters in `5e9b8e4` on 10,215 documents. Times are in ms, lower is faster.
+
+| Host | Median | Time saved | p95 | First build | Samples |
+|---|---:|---:|---:|---:|---|
+| Linux (WSL2) | 10.12 → 4.17 | 58.8% | 12.18 → 6.00 | 296 → 240 | [CSV](bench/trigram-linux.csv) |
+| macOS (M1) | 14.47 → 8.16 | 43.6% | 15.48 → 9.60 | 224 → 259 | [CSV](bench/trigram-mac.csv) |
+| Windows x64 | 59.32 → 54.65 | 7.9% | 73.15 → 69.92 | 1,018 → 1,303 | [CSV](bench/trigram-win.csv) |
+
+Eight literals over five rounds yielded 40 matching pairs of top-five results per host. First builds were measured once per arm after metadata warmup and took longer on Mac and Windows. [Method and replay](RELATED.md#indexed-grep-replay)
+
+### Earlier SQLite optimization
+
 This first experiment measures SQLite and literal search changes before parallelism. The next section covers the current reader.
 
 Median on Apple M1 with 10,215 KorQuAD wiki documents against `85b52c5`. We alternated 140 BM25 questions on warm streams and ran eight grep literals twice each in fresh processes. The top eight BM25 rows and top five grep matches agreed across versions.

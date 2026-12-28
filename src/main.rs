@@ -21,6 +21,7 @@ mod rank;
 mod setup;
 mod store;
 mod tree;
+mod watch;
 use native::Backend;
 #[derive(Serialize, Deserialize, Clone)]
 struct Settings {
@@ -149,7 +150,9 @@ enum Cmd {
     Schema,
     /// Interactive first-run setup or unattended setup with --yes
     Setup(setup::Setup),
-    /// Find literal body text with ripgrep; return [id,line,preview]
+    /// Follow local Markdown changes or check the catalog once
+    Watch(watch::Args),
+    /// Find literal body text and return [id,line,preview]
     Grep {
         query: String,
         /// Override the configured literal search backend
@@ -467,6 +470,7 @@ fn main() -> Result<()> {
         Cmd::Handoff(r) => lifecycle::handoff(r, &local, &global, &cache)?,
         Cmd::Capture(r) => knowledge::capture(r, &local, &global, &cache)?,
         Cmd::Audit(r) => knowledge::audit(r, local, global, &cache)?,
+        Cmd::Watch(args) => watch::run(args, local, global, &cache)?,
         Cmd::Grep {
             query,
             engine,
