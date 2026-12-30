@@ -29,6 +29,7 @@ mod setup;
 mod store;
 mod titles;
 mod tree;
+mod trust;
 mod watch;
 use native::Backend;
 #[derive(Serialize, Deserialize, Clone)]
@@ -190,6 +191,8 @@ enum Cmd {
     Capture(knowledge::Capture),
     /// Report document links, duplicates and review dates in JSON
     Audit(knowledge::Audit),
+    /// Preview or record a completed review without changing the concept body or version
+    Verify(trust::Verify),
     /// Discover commands, parameters and context output formats
     Schema {
         /// Print only the context response and stream protocol
@@ -573,6 +576,7 @@ fn main() -> Result<()> {
         Cmd::Handoff(r) => lifecycle::handoff(r, &local, &global, &cache)?,
         Cmd::Capture(r) => knowledge::capture(r, &local, &global, &cache)?,
         Cmd::Audit(r) => knowledge::audit(r, local, global, &cache)?,
+        Cmd::Verify(r) => trust::verify(r, &local, &global, &cache)?,
         Cmd::Watch(args) => watch::run(args, local, global, &cache)?,
         Cmd::Grep {
             query,
@@ -700,8 +704,7 @@ fn main() -> Result<()> {
             ensure!(first <= at, "created must precede or equal date");
             let by = author.unwrap_or_else(|| format!("okctx/{}", env!("CARGO_PKG_VERSION")));
             ensure!(
-                by.split_once([':', '/'])
-                    .is_some_and(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty()),
+                trust::actor(&by),
                 "use human:id, team:id or producer/version"
             );
             ensure!(

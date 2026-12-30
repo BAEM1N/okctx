@@ -100,21 +100,6 @@ pub fn checks(meta: &Value, local: &Path) -> Vec<Value> {
         .collect()
 }
 
-pub fn reviews(v: &Value) -> Vec<Value> {
-    let verified = &v["verified"];
-    let entries = verified
-        .as_array()
-        .map_or(std::slice::from_ref(verified), Vec::as_slice);
-    entries
-        .iter()
-        .filter_map(|review| {
-            let by = review["by"].as_str()?.trim();
-            let at = review["at"].as_str()?.trim();
-            (!by.is_empty() && !at.is_empty()).then(|| json!(["review", by, at]))
-        })
-        .collect()
-}
-
 pub fn inspect(local: &Path, id: &str, raw: &str, meta: &Meta, body: &str) -> Result<Vec<Value>> {
     let v = knowledge::front(raw)?;
     let mut rows = vec![json!([
@@ -124,17 +109,32 @@ pub fn inspect(local: &Path, id: &str, raw: &str, meta: &Meta, body: &str) -> Re
         meta.author,
         meta.updated
     ])];
-    let review = reviews(&v);
-    if review.is_empty() {
-        rows.push(json!(["review", null, null]));
-    } else {
-        rows.extend(review);
-    }
+    let state = trust::evaluate(id, &v, chrono::Utc::now());
+    let mut reviews = state.reviews.into_iter();
+    rows.push(
+        reviews
+            .next()
+            .unwrap_or_else(|| json!(["review", null, null])),
+    );
     if id.starts_with("project:") {
         for pair in checks(&v, local) {
             rows.push(json!(["input", pair[0], pair[1]]));
         }
     }
+    rows.push(json!([
+        "trust",
+        state.tier,
+        state.current,
+        state.prior,
+        state.invalid
+    ]));
+    rows.push(json!([
+        "lifecycle",
+        state.status,
+        state.expiry,
+        v["stale_after"],
+        state.replacement
+    ]));
     for s in knowledge::items(&v["sources"]) {
         if let Some(url) = s["resource"].as_str() {
             rows.push(json!(["source", url]));
@@ -143,6 +143,7 @@ pub fn inspect(local: &Path, id: &str, raw: &str, meta: &Meta, body: &str) -> Re
     for target in knowledge::links(id, body) {
         rows.push(json!(["link", target]));
     }
+    rows.extend(reviews);
     Ok(rows)
 }
 
@@ -434,6 +435,8 @@ pub fn session(a: Session, local: PathBuf, global: PathBuf, cache: &Path) -> Res
                         "input"
                     } else if node["missing"] != json!([]) {
                         "missing"
+                    } else if let Some(issue) = node["review_reason"].as_str() {
+                        issue
                     } else if node["status"] != "current" {
                         node["status"].as_str().unwrap()
                     } else {

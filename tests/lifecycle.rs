@@ -241,9 +241,14 @@ fn provenance_and_review_drift() {
         .success()
     );
     let draft = p.run(&["capture", "--update", id], template);
-    assert!(
-        !String::from_utf8(draft.stdout)
-            .unwrap()
-            .contains("verified")
-    );
+    // Keep the old event as history. It must never certify the changed revision.
+    assert!(draft.status.success());
+    let updated = String::from_utf8(draft.stdout).unwrap();
+    assert!(updated.contains("verified") && updated.contains("team:qa"));
+    fs::write(p.0.join("okf/note.md"), updated).unwrap();
+    let audit = p.json(&["audit"]);
+    let node = &audit["documents"][id];
+    assert_eq!(node["trust"]["tier"], "unverified");
+    assert_eq!(node["trust"]["prior"], 1);
+    assert_eq!(node["verification_recorded"], true);
 }

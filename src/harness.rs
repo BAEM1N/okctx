@@ -190,7 +190,7 @@ pub fn schema(context_only: bool) -> Result<()> {
     let context = json!({
         "next":"optional offset within this result set",
         "levels":["tree","summary","outline/inspect","read","full"],
-        "rows":{"handoffs":["id","goal","next action","date"],"inspect":["revision, review, input, source or link","values"],"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"path":["id"],"count":["number of matching documents"],"tree":["key","count or title"],"grep":["id","line","preview"],
+        "rows":{"handoffs":["id","goal","next action","date"],"inspect":["revision, review, input, trust, lifecycle, source or link","values"],"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"path":["id"],"count":["number of matching documents"],"tree":["key","count or title"],"grep":["id","line","preview"],
         "search":["id","title"],"snippets":["id","line or null","character offset or null","exact quote or null","revision if --cite"],"summary":["id","title","description","tags"],
         "outline":["section","depth","heading"]},
         "read":"text with id and section. With --cite or --line, lines is the inclusive one-based source range of this chunk. Resume with the same selector and --offset next.",

@@ -78,8 +78,7 @@ pub(crate) fn note(c: Capture, raw: &str, local: &Path, global: &Path, cache: &P
         .author
         .unwrap_or_else(|| format!("okctx/{}", env!("CARGO_PKG_VERSION")));
     ensure!(
-        by.split_once([':', '/'])
-            .is_some_and(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty()),
+        trust::actor(&by),
         "expected human:id, team:id or tool/version"
     );
     ensure!(
@@ -95,7 +94,8 @@ pub(crate) fn note(c: Capture, raw: &str, local: &Path, global: &Path, cache: &P
             .all(|s| !s.trim().is_empty() && !s.contains(['\r', '\n', '\0'])),
         "expected single-line fields"
     );
-    let today = chrono::Local::now().date_naive().to_string();
+    let now = chrono::Utc::now();
+    let today = now.date_naive().to_string();
     let mut meta = json!({"type":"Reference","tags":[],"x-okctx-created":today});
     let mut version = semver::Version::new(1, 0, 0);
     if let Some(id) = &c.update {
@@ -106,11 +106,8 @@ pub(crate) fn note(c: Capture, raw: &str, local: &Path, global: &Path, cache: &P
         let prior = fs::read_to_string(document(local, global, id)?)?;
         let (old, _) = parse(&prior, id)?.context("not a concept")?;
         meta = front(&prior)?;
-        if let Some(last) = old.updated {
-            ensure!(
-                last.get(..10).is_none_or(|s| s <= today.as_str()),
-                "future revision"
-            )
+        if let Some(last) = old.updated.as_deref().and_then(trust::instant) {
+            ensure!(last <= now, "future revision");
         }
         if let Some(v) = old.version {
             let prev = semver::Version::parse(&v)?;
@@ -124,50 +121,35 @@ pub(crate) fn note(c: Capture, raw: &str, local: &Path, global: &Path, cache: &P
                 );
             }
         }
-        meta.as_object_mut()
-            .context("invalid metadata")?
-            .remove("verified");
     }
     meta["title"] = json!(title);
     meta["description"] = json!(desc);
     if let Some(k) = c.kind {
         meta["type"] = json!(k)
     }
-    meta["generated"] = json!({"by":by,"at":today});
+    let generated = trust::generation(&meta, now)?;
+    if items(&meta["generated"]).is_empty() {
+        meta["generated"] = json!({});
+    }
+    ensure!(meta["generated"].is_object(), "invalid generated metadata");
+    meta["generated"]["by"] = json!(by);
+    meta["generated"]["at"] = json!(generated);
     meta["x-okctx-version"] = json!(c.version.unwrap_or(version).to_string());
     for t in c.tags {
-        let tags = meta["tags"].as_array_mut().context("expected tags array")?;
+        let tags = trust::list(&mut meta, "tags")?;
         if !tags.iter().any(|v| v == &t) {
             tags.push(json!(t));
         }
     }
     for s in c.source {
-        if meta["sources"].is_null() {
-            meta["sources"] = json!([])
-        }
-        let sources = meta["sources"]
-            .as_array_mut()
-            .context("expected sources array")?;
+        let sources = trust::list(&mut meta, "sources")?;
         if !sources.iter().any(|v| v["resource"] == s) {
             sources.push(json!({"resource":s}))
         }
     }
     lifecycle::track(&mut meta, local, &c.track)?;
     if let Some(reviewer) = c.verified_by {
-        ensure!(
-            reviewer
-                .split_once([':', '/'])
-                .is_some_and(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
-                && !reviewer.contains(['\r', '\n', '\0']),
-            "provide a reviewer identity"
-        );
-        ensure!(
-            lifecycle::checks(&meta, local)
-                .iter()
-                .all(|r| r[1] == "unchanged"),
-            "review changed inputs and explicitly refresh --track before verification"
-        );
-        meta["verified"] = json!([{"by":reviewer,"at":today}]);
+        trust::add(&mut meta, local, &reviewer, &generated)?;
     }
     let draft = render(meta, body)?;
     if let Some(expected) = c.expect {
@@ -195,7 +177,12 @@ pub(crate) fn note(c: Capture, raw: &str, local: &Path, global: &Path, cache: &P
     }
     Ok(())
 }
-pub(crate) fn render(mut meta: Value, body: &str) -> Result<String> {
+pub(crate) fn render(meta: Value, body: &str) -> Result<String> {
+    assemble(meta, "", &format!("\n{body}\n"))
+}
+
+// A verification-only edit preserves the exact body, BOM and header line ending.
+pub(crate) fn assemble(mut meta: Value, original: &str, body: &str) -> Result<String> {
     let mut header = String::new();
     let fields = meta.as_object_mut().context("invalid metadata")?;
     for key in [
@@ -210,7 +197,10 @@ pub(crate) fn render(mut meta: Value, body: &str) -> Result<String> {
         "sources",
     ] {
         if let Some(v) = fields.remove(key) {
-            if key == "generated" {
+            if key == "generated"
+                && v.as_object()
+                    .is_some_and(|m| m.len() == 2 && m.contains_key("at") && m.contains_key("by"))
+            {
                 header.push_str(&format!(
                     "generated:\n  by: {}\n  at: {}\n",
                     v["by"], v["at"]
@@ -223,7 +213,19 @@ pub(crate) fn render(mut meta: Value, body: &str) -> Result<String> {
     for (key, val) in fields {
         header.push_str(&format!("{}: {val}\n", json!(key)));
     }
-    let draft = format!("---\n{}---\n\n{body}\n", header);
+    let bom = if original.starts_with('\u{feff}') {
+        "\u{feff}"
+    } else {
+        ""
+    };
+    let mut head = format!("{bom}---\n{header}---\n");
+    if original
+        .split_once('\n')
+        .is_some_and(|(first, _)| first.ends_with('\r'))
+    {
+        head = head.replace('\n', "\r\n");
+    }
+    let draft = format!("{head}{body}");
     ensure!(parse(&draft, "draft")?.is_some(), "invalid draft");
     Ok(draft)
 }
@@ -346,7 +348,8 @@ fn report(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<Val
         false,
         true,
     )?;
-    let today = chrono::Local::now().date_naive();
+    let now = chrono::Utc::now();
+    let today = now.date_naive();
     let mut nodes = BTreeMap::new();
     let mut groups = BTreeMap::<String, Vec<&str>>::new();
     let mut edges = BTreeSet::new();
@@ -357,9 +360,10 @@ fn report(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<Val
         let date = h
             .meta
             .updated
-            .as_ref()
-            .or(h.meta.created.as_ref())
-            .and_then(|d| d.get(..10)?.parse::<chrono::NaiveDate>().ok());
+            .as_deref()
+            .or(h.meta.created.as_deref())
+            .and_then(trust::instant)
+            .map(|d| d.date_naive());
         let age = date.map(|d| (today - d).num_days());
         let status = match age {
             None => "undated",
@@ -387,12 +391,18 @@ fn report(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<Val
         } else {
             vec![]
         };
-        let review = status != "current" || inputs.iter().any(|v| v[1] != "unchanged");
+        let trust = trust::evaluate(&h.id, &meta, now);
+        let review = status != "current"
+            || trust.reason.is_some()
+            || inputs.iter().any(|v| v[1] != "unchanged");
         let node = nodes.get_mut(&h.id).unwrap();
         node["inputs"] = json!(inputs);
         node["needs_review"] = json!(review);
         node["revision"] = json!(lifecycle::digest(raw.as_bytes()));
-        node["verification_recorded"] = json!(!lifecycle::reviews(&meta).is_empty());
+        node["verification_recorded"] = json!(!trust.reviews.is_empty());
+        node["trust"] = json!({"tier":trust.tier,"current":trust.current,"prior":trust.prior,"invalid":trust.invalid});
+        node["lifecycle"] = json!({"status":trust.status,"expiry":trust.expiry,"stale_after":meta["stale_after"],"replacement":trust.replacement});
+        node["review_reason"] = json!(trust.reason);
         for to in links(&h.id, body) {
             edges.insert((&h.id, to));
         }
