@@ -22,7 +22,7 @@ pub(crate) fn actor(s: &str) -> bool {
             !who.is_empty() && !who.contains(char::is_whitespace) && !id.trim().is_empty()
         })
 }
-fn absent(v: &Value) -> bool {
+pub(crate) fn absent(v: &Value) -> bool {
     v.is_null()
         || v.as_str().is_some_and(|s| s.trim().is_empty())
         || v.as_array().is_some_and(Vec::is_empty)

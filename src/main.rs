@@ -17,6 +17,7 @@ mod grep;
 mod harness;
 mod knowledge;
 mod lifecycle;
+mod lint;
 mod markdown;
 use markdown::Format;
 mod native;
@@ -191,6 +192,8 @@ enum Cmd {
     Capture(knowledge::Capture),
     /// Report document links, duplicates and review dates in JSON
     Audit(knowledge::Audit),
+    /// Check OKF frontmatter without indexing. Use - to validate a draft from stdin.
+    Lint(lint::Args),
     /// Preview or record a completed review without changing the concept body or version
     Verify(trust::Verify),
     /// Discover commands, parameters and context output formats
@@ -576,6 +579,7 @@ fn main() -> Result<()> {
         Cmd::Handoff(r) => lifecycle::handoff(r, &local, &global, &cache)?,
         Cmd::Capture(r) => knowledge::capture(r, &local, &global, &cache)?,
         Cmd::Audit(r) => knowledge::audit(r, local, global, &cache)?,
+        Cmd::Lint(r) => lint::run(r, &local, &global)?,
         Cmd::Verify(r) => trust::verify(r, &local, &global, &cache)?,
         Cmd::Watch(args) => watch::run(args, local, global, &cache)?,
         Cmd::Grep {
