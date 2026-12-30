@@ -72,11 +72,12 @@ impl Bundle {
         )
     }
 
-    pub(super) fn reader(&self, key: &str) -> Result<Option<BufReader<Take<File>>>> {
-        if !eligible(Path::new(key))
-            || key.contains([':', '\\', '\0'])
-            || key.split('/').any(|s| s.is_empty() || s.starts_with('.'))
-        {
+    pub(super) fn reader(
+        &self,
+        key: &str,
+        format: Format,
+    ) -> Result<Option<BufReader<Take<File>>>> {
+        if !format.valid_key(key) {
             return Ok(None);
         }
         let file = match self.resolve(key) {

@@ -30,6 +30,13 @@ impl Format {
         eligible(path)
             || self == Self::Markdown && path.file_name().is_some_and(|n| n == "index.md")
     }
+    pub(crate) fn valid_key(self, key: &str) -> bool {
+        self.eligible(Path::new(key))
+            && !key.contains([':', '\\', '\0'])
+            && key.split('/').all(|s| {
+                !s.is_empty() && !s.starts_with('.') && !self.generated(std::ffi::OsStr::new(s))
+            })
+    }
     pub fn parse<'a>(self, raw: &'a str, name: &str) -> Result<Option<(Meta, &'a str)>> {
         if self == Self::Okf {
             return parse(raw, name);
@@ -68,31 +75,47 @@ impl Format {
     }
 }
 
-fn body(raw: &str) -> &str {
-    let raw = raw.trim_start_matches('\u{feff}');
-    let mut lines = raw.split_inclusive('\n');
-    if lines.next().map(str::trim_end) != Some("---") {
-        return raw;
-    }
-    let mut offset = raw.find('\n').map_or(raw.len(), |i| i + 1);
-    // Accept a delimited YAML header without interpreting its values. Keep
-    // leading Markdown horizontal rules when there is no key/value header.
-    let mut fields = false;
-    for line in lines {
-        offset += line.len();
-        if matches!(line.trim_end(), "---" | "...") {
-            return if fields { &raw[offset..] } else { raw };
+// The same detector drives the catalog projection and the streaming literal
+// reader. None requests another line. At EOF an incomplete header is prose.
+#[derive(Default)]
+pub(super) struct Header {
+    started: bool,
+    fields: bool,
+}
+impl Header {
+    pub(super) fn push(&mut self, line: &str) -> Option<bool> {
+        if !self.started {
+            self.started = true;
+            return (line.trim_start_matches('\u{feff}').trim_end() != "---").then_some(false);
         }
-        if !fields && !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+        if matches!(line.trim_end(), "---" | "...") {
+            return Some(self.fields);
+        }
+        if !self.fields && !line.trim().is_empty() && !line.trim_start().starts_with('#') {
             if !line.split_once(':').is_some_and(|(k, _)| {
                 !k.trim().is_empty() && !k.trim().contains(char::is_whitespace)
             }) {
-                return raw;
+                return Some(false);
             }
-            fields = true;
+            self.fields = true;
+        }
+        None
+    }
+}
+
+fn body(raw: &str) -> &str {
+    let mut header = Header::default();
+    let mut offset = 0;
+    for line in raw.split_inclusive('\n') {
+        offset += line.len();
+        if let Some(skip) = header.push(line) {
+            if skip {
+                return &raw[offset..];
+            }
+            break;
         }
     }
-    raw
+    raw.trim_start_matches('\u{feff}')
 }
 
 #[cfg(test)]

@@ -159,6 +159,11 @@ pub fn publish(
         !local.symlink_metadata()?.is_symlink(),
         "refuse linked bundle"
     );
+    write_reviewed(path, draft, expect)?;
+    invalidate(local, cache)
+}
+
+pub(crate) fn write_reviewed(path: &Path, draft: &str, expect: Option<&str>) -> Result<()> {
     let stage = path.with_extension("md.okctx-tmp");
     let mut pending =
         fs::File::create_new(&stage).context("staging file exists or cannot be created")?;
@@ -166,7 +171,7 @@ pub fn publish(
         if expect.is_some() {
             let meta = path.symlink_metadata()?;
             ensure!(
-                meta.is_file() && !meta.permissions().readonly(),
+                meta.is_file() && !grep::is_link(&meta) && !meta.permissions().readonly(),
                 "expected writable regular file"
             );
             #[cfg(unix)]
@@ -183,7 +188,9 @@ pub fn publish(
             let mut attempts = 0;
             loop {
                 ensure!(
-                    path.symlink_metadata()?.is_file() && digest(&fs::read(path)?) == expected,
+                    path.symlink_metadata()
+                        .is_ok_and(|m| m.is_file() && !grep::is_link(&m))
+                        && digest(&fs::read(path)?) == expected,
                     "revision changed, review again"
                 );
                 match fs::rename(&stage, path) {
@@ -200,7 +207,7 @@ pub fn publish(
                 }
             }
         } else {
-            fs::hard_link(&stage, path).context("create new concept without overwriting")?;
+            fs::hard_link(&stage, path).context("create new file without overwriting")?;
         }
         Ok(())
     })();
@@ -208,7 +215,10 @@ pub fn publish(
     if expect.is_none() || outcome.is_err() {
         let _ = fs::remove_file(&stage);
     }
-    outcome?;
+    outcome
+}
+
+fn invalidate(local: &Path, cache: &Path) -> Result<()> {
     // Cached search must see new notes before the normal 60-second scan.
     if cache.join("search.sqlite3").is_file() {
         let invalidated = store::open(cache).and_then(|db| {

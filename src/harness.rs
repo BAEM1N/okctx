@@ -1,4 +1,6 @@
 use super::*;
+mod page;
+mod stream;
 use clap::CommandFactory;
 use serde_json::{Value, json};
 #[derive(ValueEnum, Clone, Copy, PartialEq, Debug)]
@@ -32,10 +34,13 @@ pub struct Request {
     /// On an empty Markdown BM25 result, show one folder level as kind=tree
     #[arg(long,requires="markdown",conflicts_with_all=["focus","summary","evidence","exact","rerank","rrf","full","section"])]
     tree_on_miss: bool,
+    /// After a Markdown BM25 miss, check the exact phrase in live bodies only for folders with at most N documents
+    #[arg(long,requires="markdown",value_name="N",value_parser=clap::value_parser!(u16).range(1..),conflicts_with_all=["focus","rerank","rrf","exact","section","full","summary","evidence"])]
+    grep_on_miss: Option<u16>,
     /// After a Markdown BM25 miss, retry locally only if the folder contains at most N indexed documents
     #[arg(long,requires="markdown",value_name="N",value_parser=clap::value_parser!(u16).range(1..),conflicts_with_all=["focus","rerank","rrf","exact","section","full","follow_links"])]
     semantic_on_miss: Option<u16>,
-    /// Read JSON strings from stdin, returning one response per line. Use - as the query.
+    /// Read JSON strings or scoped request objects from stdin. Use - as the query. See schema --context.
     #[arg(long)]
     stream: bool,
     /// For immutable bundles only. Skip periodic catalog checks after the first stream lookup.
@@ -82,6 +87,19 @@ pub struct Request {
     /// Read a numbered section of a scoped document
     #[arg(long)]
     section: Option<usize>,
+    /// Read one source line or an inclusive range (e.g. 18-22). Lines include the header in their numbering.
+    #[arg(long,value_name="N[-M]",conflicts_with_all=["section","summary","focus","inspect","full","handoffs","evidence","exact","mode","tree_on_miss","semantic_on_miss","grep_on_miss"])]
+    line: Option<page::Lines>,
+    /// Include a document revision on ID responses and exact source line spans on reads
+    #[arg(long)]
+    cite: bool,
+    /// Read only if this scoped ID still matches the revision returned by --cite
+    #[arg(long, value_name = "HASH")]
+    if_revision: Option<String>,
+    #[arg(skip)]
+    revision: Option<String>,
+    #[arg(skip)]
+    origin: Option<usize>,
     #[arg(long, value_enum, default_value = "both")]
     scope: Scope,
     #[arg(long)]
@@ -151,7 +169,21 @@ impl Request {
     }
 }
 
-pub fn schema() -> Result<()> {
+pub fn schema(context_only: bool) -> Result<()> {
+    let context = json!({
+        "next":"optional offset within this result set",
+        "levels":["tree","summary","outline/inspect","read","full"],
+        "rows":{"handoffs":["id","goal","next action","date"],"inspect":["revision, review, input, source or link","values"],"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
+        "search":["id","title"],"summary":["id","title","description","tags"],
+        "outline":["section","depth","heading"]},
+        "read":"text with id and section. With --cite or --line, lines is the inclusive one-based source range of this chunk. Resume with the same selector and --offset next.",
+        "revision":"optional file digest on --cite. Pass --if-revision with a document ID to reject stale reads.",
+        "stream":stream::protocol()
+    });
+    if context_only {
+        println!("{context}");
+        return Ok(());
+    }
     let mut cmd = Cli::command();
     cmd.build();
     let commands: Vec<_> = cmd.get_subcommands().map(|c| {
@@ -170,14 +202,7 @@ pub fn schema() -> Result<()> {
     }).collect();
     println!(
         "{}",
-        json!({
-            "version":env!("CARGO_PKG_VERSION"),"commands":commands,
-            "context":{"next":"optional offset within this result set",
-                "levels":["tree","summary","outline/inspect","read","full"],
-                "rows":{"handoffs":["id","goal","next action","date"],"inspect":["revision, review, input, source or link","values"],"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
-                "search":["id","title"],"summary":["id","title","description","tags"],
-                "outline":["section","depth","heading"]},"read":"text with id and section"}
-        })
+        json!({"version":env!("CARGO_PKG_VERSION"),"commands":commands,"context":context})
     );
     Ok(())
 }
@@ -265,27 +290,11 @@ fn pack_rows(
         Ok(n <= r.budget as usize)
     };
     let mut out = json!({"kind":kind});
+    if let Some(revision) = &r.revision {
+        out["revision"] = json!(revision);
+    }
     if let Some(body) = text {
-        out["id"] = json!(r.query.trim());
-        out["section"] = json!(r.section);
-        let mut it = body.chars().skip(r.offset);
-        let max = (r.budget as usize) * 8;
-        let chunk: String = it.by_ref().take(max).collect();
-        let more = it.next().is_some();
-        let mut n = chunk.chars().count();
-        ensure!(n > 0, "section offset out of range");
-        loop {
-            let prefix: String = chunk.chars().take(n).collect();
-            out["text"] = json!(prefix);
-            if more || prefix.len() < chunk.len() {
-                out["next"] = json!(r.offset + n);
-            }
-            if fits(&out)? {
-                break;
-            }
-            ensure!(n > 1, "budget too small for section envelope");
-            n = n * 3 / 4;
-        }
+        page::fill(r, body, &mut out, tokenizer.is_some(), &mut fits)?;
     } else {
         let cap = r.limit.unwrap_or(100) as usize;
         let skip = if kind == "tree" || total.is_some() {
@@ -363,6 +372,10 @@ fn focus(r: &mut Request, local: &Path, global: &Path, id: &str, single: bool) -
     }
     r.query = id.to_owned();
     r.section = Some(selected + 1);
+    r.revision = page::revision(r, &raw)?;
+    if r.cite {
+        r.origin = Some(page::at(body, start, page::first_line(&raw, body)));
+    }
     emit(r, "read", vec![], Some(&body[start..end]))?;
     Ok(true)
 }
@@ -420,8 +433,10 @@ pub fn run(
             "--markdown supports local retrieval only"
         );
         ensure!(
-            r.via != Via::Grep,
-            "use --via search for Markdown headings or rg for body literals"
+            r.grep_on_miss.is_none()
+                || (matches!(r.via, Via::Auto | Via::Search)
+                    && r.mode.is_none_or(|m| m == Mode::Bm25)),
+            "--grep-on-miss requires local BM25 search"
         );
         r.routing.decision = Some(decision::Provider::Off);
         r.scope = Scope::Project;
@@ -430,36 +445,18 @@ pub fn run(
     if !r.stream {
         return one(r, home, local, global, cache);
     }
-    ensure!(
-        r.query == "-",
-        "use context - --stream with one JSON string per line"
-    );
-    use std::io::{BufRead, Write};
-    native::start_stream();
-    let _session = store::stream(cache, r.stable_index);
-    for line in std::io::stdin().lock().lines() {
-        let line = line?;
-        let mut req = r.clone();
-        let value = serde_json::from_str::<String>(&line);
-        let outcome = match value {
-            Ok(q) => {
-                req.query = q;
-                one(req, home, local.clone(), global.clone(), cache)
-            }
-            Err(_) => Err(anyhow::anyhow!("expected a JSON string")),
-        };
-        if let Err(e) = outcome {
-            eprintln!("stream query failed: {e}");
-            println!("{}", json!({"kind":"error"}));
-        }
-        std::io::stdout().flush()?;
-    }
-    Ok(())
+    stream::run(&r, home, &local, &global, cache)
 }
 fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Path) -> Result<()> {
     let q = r.query.trim();
     ensure!(!q.is_empty(), "empty query");
     let scoped = q.starts_with("project:") || q.starts_with("global:");
+    if r.line.is_some() || r.if_revision.is_some() {
+        ensure!(
+            scoped && q.ends_with(".md") && r.via == Via::Auto,
+            "--line and --if-revision require a scoped document ID"
+        );
+    }
     if r.full || r.inspect || r.handoffs {
         ensure!(
             r.via == Via::Auto && scoped && r.handoffs != q.ends_with(".md"),
@@ -497,6 +494,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
         if r.via == Via::Auto && q.ends_with(".md") {
             let path = document_as(&local, &global, q, r.format())?;
             let raw = fs::read_to_string(path)?;
+            r.revision = page::revision(&r, &raw)?;
             let (meta, body) = r
                 .format()
                 .parse(&raw, &q[q.find(':').unwrap() + 1..])?
@@ -510,6 +508,9 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                 );
             }
             if r.full {
+                if r.revision.is_some() {
+                    r.origin = Some(page::first_line(&raw, body));
+                }
                 return emit(&r, "full", vec![], Some(body));
             }
             if r.summary {
@@ -530,12 +531,26 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             if r.markdown.is_some() && hs.is_empty() && !body.is_empty() {
                 hs.push((0, 1, &meta.title));
             }
+            if let Some(lines) = r.line {
+                let base = page::first_line(&raw, body);
+                let span = lines.range(body, base)?;
+                r.origin = Some(page::at(body, span.start, base));
+                // A multi-heading range has no single section to cite.
+                let i = hs.partition_point(|h| h.0 <= span.start);
+                if i > 0 && hs.get(i).is_none_or(|h| span.end <= h.0) {
+                    r.section = Some(i);
+                }
+                return emit(&r, "read", vec![], Some(&body[span]));
+            }
             if let Some(n) = r.section {
                 let &(start, level, _) = hs.get(n.wrapping_sub(1)).context("invalid section")?;
                 let end = hs[n..]
                     .iter()
                     .find(|h| h.1 <= level)
                     .map_or(body.len(), |h| h.0);
+                if r.revision.is_some() {
+                    r.origin = Some(page::at(body, start, page::first_line(&raw, body)));
+                }
                 return emit(&r, "read", vec![], Some(&body[start..end]));
             }
             return emit(
@@ -583,11 +598,15 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             branch,
             cache,
             term,
-            limit.unwrap_or(5),
-            r.explain,
-            r.refresh,
-            grep::configured(home),
-            None,
+            grep::Options {
+                format: r.format(),
+                limit: limit.unwrap_or(5),
+                explain: r.explain,
+                refresh: r.refresh,
+                engine: grep::configured(home),
+                threads: None,
+                on_miss: None,
+            },
         )?;
         return emit(
             &r,
@@ -1060,6 +1079,35 @@ fn emit_hits(
     cache: &Path,
     retry: Option<Settings>,
 ) -> Result<()> {
+    if found.is_empty()
+        && let Some(cap) = r.grep_on_miss
+    {
+        let rows = grep::run(
+            local.to_owned(),
+            global.to_owned(),
+            r.scope,
+            r.under.as_deref(),
+            cache,
+            r.query.trim(),
+            grep::Options {
+                format: r.format(),
+                limit: r.limit.unwrap_or(5) as usize,
+                explain: r.explain,
+                refresh: false,
+                engine: grep::Engine::Rust,
+                threads: None,
+                on_miss: Some(cap),
+            },
+        )?;
+        if !rows.is_empty() {
+            return emit(
+                r,
+                "grep",
+                rows.into_iter().map(|v| json!(v)).collect(),
+                None,
+            );
+        }
+    }
     let additional = if found.is_empty()
         && let (Some(cap), Some(settings)) = (r.semantic_on_miss, retry)
     {

@@ -10,6 +10,7 @@ use std::{
 mod agent;
 mod ann;
 mod catalog;
+mod connect;
 mod decision;
 mod grep;
 mod harness;
@@ -168,6 +169,8 @@ enum Scope {
 enum Cmd {
     /// Route locally first and return one bounded JSON response
     Context(harness::Request),
+    /// Preview or maintain two agent instructions in this directory
+    Connect(connect::Connect),
     /// Preview project entry documents or import missing concepts with --write
     Init(lifecycle::Init),
     /// Start from saved handoffs or check the project before closing work
@@ -179,7 +182,11 @@ enum Cmd {
     /// Report document links, duplicates and review dates in JSON
     Audit(knowledge::Audit),
     /// Discover commands, parameters and context output formats
-    Schema,
+    Schema {
+        /// Print only the context response and stream protocol
+        #[arg(long)]
+        context: bool,
+    },
     /// Interactive first-run setup or unattended setup with --yes
     Setup(setup::Setup),
     /// Follow local Markdown changes or check the catalog once
@@ -187,6 +194,9 @@ enum Cmd {
     /// Find literal body text and return [id,line,preview]
     Grep {
         query: String,
+        /// Search the body of existing Markdown files in this local folder instead of OKF bundles
+        #[arg(long, value_name = "DIR")]
+        markdown: Option<PathBuf>,
         /// Override the configured literal search backend
         #[arg(long, value_enum)]
         engine: Option<grep::Engine>,
@@ -495,7 +505,15 @@ fn main() -> Result<()> {
     if cli.no_model_timeout {
         decision::wait_for_models();
     }
-    if matches!(&cli.command,Cmd::Context(r) if r.markdown()) {
+    if matches!(&cli.command,Cmd::Context(r) if r.markdown())
+        || matches!(
+            &cli.command,
+            Cmd::Grep {
+                markdown: Some(_),
+                ..
+            }
+        )
+    {
         ensure!(
             cli.project.is_none() && cli.global.is_none(),
             "--markdown supplies the root. Omit --project and --global"
@@ -523,7 +541,8 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| home.join(".okctx/cache"));
     match cli.command {
         Cmd::Context(r) => harness::run(r, &home, local, global, &cache)?,
-        Cmd::Schema => harness::schema()?,
+        Cmd::Schema { context } => harness::schema(context)?,
+        Cmd::Connect(args) => connect::run(args, &home)?,
         Cmd::Session(r) => lifecycle::session(r, local, global, &cache)?,
         Cmd::Init(r) => lifecycle::init(r, &local, &cache)?,
         Cmd::Handoff(r) => lifecycle::handoff(r, &local, &global, &cache)?,
@@ -532,6 +551,7 @@ fn main() -> Result<()> {
         Cmd::Watch(args) => watch::run(args, local, global, &cache)?,
         Cmd::Grep {
             query,
+            markdown,
             engine,
             threads,
             refresh,
@@ -539,22 +559,39 @@ fn main() -> Result<()> {
             scope,
             limit,
             explain,
-        } => println!(
-            "{}",
-            serde_json::to_string(&grep::run(
-                local,
-                global,
-                scope,
-                under.as_deref(),
-                &cache,
-                &query,
-                limit,
-                explain,
-                refresh,
-                engine.unwrap_or_else(|| grep::configured(&home)),
-                threads,
-            )?)?
-        ),
+        } => {
+            let (local, scope, format) = if let Some(dir) = markdown {
+                ensure!(dir.is_dir(), "--markdown expects a directory");
+                ensure!(
+                    !matches!(scope, Scope::Global)
+                        && !under.as_deref().is_some_and(|u| u.starts_with("global:")),
+                    "--markdown is project-only"
+                );
+                (dir, Scope::Project, Format::Markdown)
+            } else {
+                (local, scope, Format::Okf)
+            };
+            println!(
+                "{}",
+                serde_json::to_string(&grep::run(
+                    local,
+                    global,
+                    scope,
+                    under.as_deref(),
+                    &cache,
+                    &query,
+                    grep::Options {
+                        format,
+                        limit,
+                        explain,
+                        refresh,
+                        engine: engine.unwrap_or_else(|| grep::configured(&home)),
+                        threads,
+                        on_miss: None
+                    },
+                )?)?
+            )
+        }
         Cmd::Setup(args) => setup::run(&home, &local, args)?,
         Cmd::Decide {
             query,
@@ -602,15 +639,7 @@ fn main() -> Result<()> {
             markdown: None,
             ..
         } => {
-            // Built-in instructions remain available with a missing or broken config.
-            let (handoff, review) =
-                Settings::resolve(&home, None, None, None, Default::default(), false)
-                    .map(|cfg| (cfg.handoff, cfg.review))
-                    .unwrap_or_else(|_| {
-                        eprintln!("Cannot read settings, using the basic local hook");
-                        (false, false)
-                    });
-            println!("{}", agent::hook(lang, handoff, review));
+            println!("{}", agent::configured_hook(&home, lang));
         }
         Cmd::Agent {
             topic,
@@ -857,22 +886,16 @@ fn document_as(local: &Path, global: &Path, id_arg: &str, format: Format) -> Res
         _ => anyhow::bail!("unknown scope"),
     }
     .canonicalize()?;
-    ensure!(
-        format.eligible(Path::new(key))
-            && !key.contains([':', '\\'])
-            && key.split('/').all(|s| !s.is_empty()
-                && !s.starts_with('.')
-                && !format.generated(std::ffi::OsStr::new(s))),
-        "invalid path"
-    );
+    ensure!(format.valid_key(key), "invalid path");
     let mut path = root.clone();
     for part in key.split('/') {
         path.push(part);
-        ensure!(!path.symlink_metadata()?.is_symlink(), "link")
+        ensure!(!grep::is_link(&path.symlink_metadata()?), "link")
     }
     let path = path.canonicalize()?;
     ensure!(path.starts_with(root), "outside bundle");
 
+    ensure!(path.is_file(), "expected a regular file");
     Ok(path)
 }
 // Options supplied by the caller. The router resolves the final rank limit.

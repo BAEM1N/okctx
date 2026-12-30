@@ -16,13 +16,17 @@ impl Bundle {
         Ok(Self(root.to_owned()))
     }
     #[cfg(windows)]
-    fn reader(&self, key: &str) -> Result<Option<std::io::BufReader<std::io::Take<fs::File>>>> {
+    fn reader(
+        &self,
+        key: &str,
+        format: Format,
+    ) -> Result<Option<std::io::BufReader<std::io::Take<fs::File>>>> {
         use std::io::Read;
         use std::os::windows::fs::OpenOptionsExt;
         // Inspect the file handle we read from, avoiding a second open for
         // the leaf's metadata. Parent reparse points are still rejected.
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let Some(path) = checked_path(&self.0, key, false) else {
+        let Some(path) = checked_path(&self.0, key, false, format) else {
             return Ok(None);
         };
         let file = match fs::OpenOptions::new()
@@ -46,8 +50,8 @@ impl Bundle {
     }
 
     #[cfg(not(windows))]
-    fn reader(&self, key: &str) -> Result<Option<std::io::BufReader<fs::File>>> {
-        let Some(path) = safe_path(&self.0, key) else {
+    fn reader(&self, key: &str, format: Format) -> Result<Option<std::io::BufReader<fs::File>>> {
+        let Some(path) = safe_path(&self.0, key, format) else {
             return Ok(None);
         };
         Ok(Some(std::io::BufReader::new(fs::File::open(path)?)))
@@ -159,7 +163,7 @@ fn paths(
     }
     Ok(result)
 }
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(super) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -169,11 +173,11 @@ fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(not(windows))]
     meta.is_symlink()
 }
-fn safe_path(root: &Path, key: &str) -> Option<PathBuf> {
-    checked_path(root, key, true)
+fn safe_path(root: &Path, key: &str, format: Format) -> Option<PathBuf> {
+    checked_path(root, key, true, format)
 }
-fn checked_path(root: &Path, key: &str, check_leaf: bool) -> Option<PathBuf> {
-    if !eligible(Path::new(key)) || key.contains([':', '\\']) {
+fn checked_path(root: &Path, key: &str, check_leaf: bool, format: Format) -> Option<PathBuf> {
+    if !format.valid_key(key) {
         return None;
     }
     let mut path = root.to_owned();
@@ -201,13 +205,47 @@ struct Scan {
 }
 
 struct Matcher<'a> {
+    format: Format,
     needle: &'a str,
     literal: Option<memchr::memmem::Finder<'a>>,
 }
 
-impl Matcher<'_> {
-    // Keep only the header and the current body line. Verify metadata before
-    // reporting a hit, and only read to EOF when building a new filter.
+impl<'a> Matcher<'a> {
+    fn new(needle: &'a str, format: Format) -> Self {
+        // For Hangul and digits a case conversion cannot introduce a match.
+        let literal = needle
+            .chars()
+            .all(|c| matches!(c,'가'..='힣'|'0'..='9'|' '));
+        Self {
+            needle,
+            format,
+            literal: literal.then(|| memchr::memmem::Finder::new(needle.as_bytes())),
+        }
+    }
+    fn search_line(&self, line: &str, number: usize, result: &mut Scan) {
+        if result.filter.is_none()
+            && self
+                .literal
+                .as_ref()
+                .is_some_and(|f| f.find(line.as_bytes()).is_none())
+        {
+            return;
+        }
+        let lower = line.to_lowercase();
+        if let Some(bits) = result.filter.as_mut() {
+            for i in grams(lower.as_bytes()) {
+                bits[i >> 3] |= 1 << (i & 7);
+            }
+        }
+        if result.hit.is_none()
+            && let Some(pos) = lower.find(self.needle)
+        {
+            result.hit = Some((number, snippet(line, &lower, pos)));
+        }
+    }
+
+    // Keep only a possible header and the current line. Verify metadata before
+    // reporting a hit. A bare Markdown horizontal rule is still body text.
     fn scan(
         &self,
         bundle: &Bundle,
@@ -215,33 +253,59 @@ impl Matcher<'_> {
         scratch: &mut String,
     ) -> Result<Scan> {
         use std::io::BufRead;
-        let Some(mut reader) = bundle.reader(key)? else {
+        let Some(mut reader) = bundle.reader(key, self.format)? else {
             return Ok(Scan::default());
         };
-        scratch.clear();
+        let mut result = Scan::default();
         let mut number = 0;
-        loop {
-            let start = scratch.len();
-            if reader.read_line(scratch)? == 0 {
-                return Ok(Scan::default());
-            }
-            number += 1;
-            let line = scratch[start..].trim_end();
-            if number == 1 {
-                if line.trim_start_matches('\u{feff}') != "---" {
+        scratch.clear();
+        let mut header = 0;
+        if self.format == Format::Okf {
+            loop {
+                let start = scratch.len();
+                if reader.read_line(scratch)? == 0 {
                     return Ok(Scan::default());
                 }
-            } else if line == "---" {
-                break;
+                number += 1;
+                let line = scratch[start..].trim_end();
+                if number == 1 {
+                    if line.trim_start_matches('\u{feff}') != "---" {
+                        return Ok(Scan::default());
+                    }
+                } else if line == "---" {
+                    break;
+                }
             }
-        }
-        let header = scratch.len();
-        let mut result = Scan::default();
-        if missing.is_some() {
-            if parse(scratch, key)?.is_none() {
+            header = scratch.len();
+            if missing.is_some() && parse(scratch, key)?.is_none() {
                 return Ok(result);
             }
+        }
+        if missing.is_some() {
             result.filter = Some(Box::new([0; BYTES]));
+        }
+        if self.format == Format::Markdown {
+            let mut front = markdown::Header::default();
+            let mut skip = false;
+            loop {
+                let start = scratch.len();
+                if reader.read_line(scratch)? == 0 {
+                    break;
+                }
+                number += 1;
+                if let Some(has_header) = front.push(&scratch[start..]) {
+                    skip = has_header;
+                    break;
+                }
+            }
+            if !skip {
+                for (i, line) in scratch.trim_start_matches('\u{feff}').lines().enumerate() {
+                    self.search_line(line, i + 1, &mut result);
+                    if result.hit.is_some() && missing.is_none() {
+                        return Ok(result);
+                    }
+                }
+            }
         }
         loop {
             scratch.truncate(header);
@@ -253,35 +317,29 @@ impl Matcher<'_> {
             let line = raw
                 .strip_suffix('\n')
                 .map_or(raw, |s| s.strip_suffix('\r').unwrap_or(s));
-            if result.filter.is_none()
-                && self
-                    .literal
-                    .as_ref()
-                    .is_some_and(|f| f.find(line.as_bytes()).is_none())
-            {
-                continue;
-            }
-            let lower = line.to_lowercase();
-            if let Some(bits) = result.filter.as_mut() {
-                for i in grams(lower.as_bytes()) {
-                    bits[i >> 3] |= 1 << (i & 7);
+            self.search_line(line, number, &mut result);
+            if result.hit.is_some() && missing.is_none() {
+                if self.format == Format::Okf && parse(&scratch[..header], key)?.is_none() {
+                    result.hit = None;
                 }
-            }
-            if result.hit.is_none()
-                && let Some(pos) = lower.find(self.needle)
-            {
-                if missing.is_none() && parse(&scratch[..header], key)?.is_none() {
-                    break;
-                }
-                result.hit = Some((number, snippet(line, &lower, pos)));
-                if missing.is_none() {
-                    break;
-                }
+                break;
             }
         }
         Ok(result)
     }
 }
+
+pub struct Options {
+    pub format: Format,
+    pub limit: usize,
+    pub explain: bool,
+    pub refresh: bool,
+    pub engine: Engine,
+    pub threads: Option<u8>,
+    // A small, explicitly scoped plain Markdown fallback. No eager trigram build.
+    pub on_miss: Option<u16>,
+}
+
 pub fn run(
     local: PathBuf,
     global: PathBuf,
@@ -289,12 +347,23 @@ pub fn run(
     under: Option<&str>,
     cache: &Path,
     query: &str,
-    limit: usize,
-    explain: bool,
-    refresh: bool,
-    engine: Engine,
-    threads: Option<u8>,
+    options: Options,
 ) -> Result<Vec<(String, usize, String)>> {
+    let Options {
+        format,
+        limit,
+        explain,
+        refresh,
+        engine,
+        threads,
+        on_miss,
+    } = options;
+    if on_miss.is_some() {
+        ensure!(
+            format == Format::Markdown && matches!(scope, Scope::Project) && engine == Engine::Rust,
+            "invalid grep retry scope"
+        );
+    }
     ensure!(
         !query.trim().is_empty() && !query.contains(['\r', '\n', '\0']) && query.len() <= 1024,
         "expected a single literal search term"
@@ -303,14 +372,7 @@ pub fn run(
     let needle = query.to_lowercase();
     let required: Vec<_> = grams(needle.as_bytes()).collect();
     let indexed = engine == Engine::Indexed && !required.is_empty();
-    // For Hangul and digits a case conversion cannot introduce a match.
-    let literal = needle
-        .chars()
-        .all(|c| matches!(c,'가'..='힣'|'0'..='9'|' '));
-    let matcher = Matcher {
-        needle: &needle,
-        literal: literal.then(|| memchr::memmem::Finder::new(needle.as_bytes())),
-    };
+    let matcher = Matcher::new(&needle, format);
     // More concurrent file opens can increase filesystem contention.
     let cap = if cfg!(any(target_os = "macos", target_os = "linux")) {
         4
@@ -341,7 +403,9 @@ pub fn run(
             .and_then(|b| b.strip_prefix(prefix))
             .unwrap_or("");
         let paged = !indexed && engine != Engine::Rg;
-        let mut page_size = if !paged {
+        let mut page_size = if let Some(max) = on_miss {
+            i64::from(max) + 1
+        } else if !paged {
             -1
         } else if limit - rows.len() <= 32 {
             96
@@ -355,7 +419,7 @@ pub fn run(
                 let db = store::reader(cache).ok()?;
                 let id=db.query_row(
                 "SELECT id FROM bundles_v2 WHERE root=? AND unixepoch()-checked BETWEEN 0 AND 59",
-                [root.as_os_str().as_encoded_bytes()],|r|r.get::<_,i64>(0)
+                [format.key(&root).as_ref()],|r|r.get::<_,i64>(0)
             ).ok()?;
                 if indexed
                     && !db
@@ -374,7 +438,7 @@ pub fn run(
         let readonly = warm.is_some();
         let loaded = warm
             .map(Ok)
-            .unwrap_or_else(|| catalog::bundle_db(&root, cache, !refresh, refresh))
+            .unwrap_or_else(|| catalog::bundle_index(&root, cache, !refresh, refresh, format))
             .and_then(|(mut db, id)| {
                 let keys = if indexed {
                     trigram::lookup(&mut db, id, sub, &required, explain)?
@@ -400,13 +464,20 @@ pub fn run(
                 if explain {
                     eprintln!("grep index unavailable: {e}")
                 }
-                let hits = catalog::collect(
+                if on_miss.is_some() {
+                    if explain {
+                        eprintln!("grep-on-miss skipped=catalog");
+                    }
+                    return Ok(vec![]);
+                }
+                let hits = catalog::collect_as(
                     &root,
                     cache,
                     !refresh,
                     refresh,
                     &prefix[..prefix.len() - 1],
                     sub,
+                    format,
                 )?;
                 (
                     None,
@@ -416,6 +487,20 @@ pub fn run(
                 )
             }
         };
+        if let Some(cap) = on_miss {
+            if keys.len() > usize::from(cap) {
+                if explain {
+                    eprintln!("grep-on-miss skipped=too_many cap={cap}");
+                }
+                if let Some((conn, _)) = db.as_ref() {
+                    conn.execute_batch("COMMIT")?;
+                }
+                return Ok(vec![]);
+            }
+            if explain {
+                eprintln!("grep-on-miss docs={} cap={cap}", keys.len());
+            }
+        }
         selected += keys.len();
         if keys.is_empty() {
             continue;
@@ -459,7 +544,7 @@ pub fn run(
                 let mut len = 0;
                 let mut names = Vec::new();
                 for (i, (key, _)) in keys[start..end].iter().enumerate() {
-                    if safe_path(&root, key).is_none() {
+                    if safe_path(&root, key, format).is_none() {
                         continue;
                     }
                     len += key.len() + 4;

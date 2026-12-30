@@ -80,6 +80,18 @@ okctx guide 로 필드 기준을 확인한다. H1 하나와 설명 한 줄을 �
     }
 }
 
+pub(super) fn configured_hook(home: &std::path::Path, lang: Language) -> String {
+    // Built-in instructions remain available with a missing or broken config.
+    let (handoff, review) =
+        super::Settings::resolve(home, None, None, None, Default::default(), false)
+            .map(|cfg| (cfg.handoff, cfg.review))
+            .unwrap_or_else(|_| {
+                eprintln!("Cannot read settings, using the basic local hook");
+                (false, false)
+            });
+    hook(lang, handoff, review)
+}
+
 pub fn hook(lang: Language, handoff: bool, review: bool) -> String {
     let base = instructions(Topic::Hook, lang);
     let (start, end) = match lang {
