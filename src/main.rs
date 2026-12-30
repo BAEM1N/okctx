@@ -14,6 +14,7 @@ mod connect;
 mod decision;
 mod doctor;
 mod grep;
+mod guide;
 mod harness;
 mod knowledge;
 mod lifecycle;
@@ -337,7 +338,7 @@ enum Cmd {
         source: Vec<String>,
     },
     /// Print field definitions and extraction rules
-    Guide,
+    Guide(guide::Args),
     /// Print built-in, project-only instructions for a coding agent
     Agent {
         #[arg(value_enum, default_value = "hook")]
@@ -690,7 +691,7 @@ fn main() -> Result<()> {
             native::model_dir()?.display(),
             cache.join("search.sqlite3").display()
         ),
-        Cmd::Guide => println!("{}", include_str!("../GUIDE.md")),
+        Cmd::Guide(args) => guide::run(args)?,
         Cmd::Template {
             title,
             description,
