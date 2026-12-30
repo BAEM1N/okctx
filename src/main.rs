@@ -178,6 +178,8 @@ enum Cmd {
     Connect(connect::Connect),
     /// Check local sources, instructions and configured features without indexing or network access
     Doctor(doctor::Args),
+    /// Suggest a local reference for a matching UserPromptSubmit event, or open one explicitly
+    Hint(harness::hint::Args),
     /// Preview project entry documents or import missing concepts with --write
     Init(lifecycle::Init),
     /// Start from saved handoffs or check the project before closing work
@@ -515,6 +517,7 @@ fn main() -> Result<()> {
     if matches!(&cli.command,Cmd::Context(r) if r.markdown())
         || matches!(&cli.command,Cmd::Mcp(r) if r.markdown.is_some())
         || matches!(&cli.command,Cmd::Doctor(r) if r.markdown.is_some())
+        || matches!(&cli.command,Cmd::Hint(r) if r.markdown.is_some())
         || matches!(
             &cli.command,
             Cmd::Grep {
@@ -554,6 +557,7 @@ fn main() -> Result<()> {
         Cmd::Schema { context } => harness::schema(context)?,
         Cmd::Connect(args) => connect::run(args, &home)?,
         Cmd::Doctor(args) => doctor::run(args, &home, &local, &global, &cache)?,
+        Cmd::Hint(args) => harness::hint::run(args, &home, &local, &cache)?,
         Cmd::Session(r) => lifecycle::session(r, local, global, &cache)?,
         Cmd::Init(r) => lifecycle::init(r, &local, &cache)?,
         Cmd::Handoff(r) => lifecycle::handoff(r, &local, &global, &cache)?,

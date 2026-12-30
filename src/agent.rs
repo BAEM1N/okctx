@@ -112,14 +112,7 @@ pub fn hook(lang: Language, handoff: bool, review: bool) -> String {
     )
 }
 
-/// Guide an agent through an existing tree without promoting file contents
-/// into instructions. Only print a path that is safe in a literal shell example.
-pub(super) fn markdown_hook(
-    lang: Language,
-    folder: &std::path::Path,
-    if_present: bool,
-    map_bytes: Option<u16>,
-) -> anyhow::Result<Option<String>> {
+pub(crate) fn safe_folder(folder: &std::path::Path) -> anyhow::Result<String> {
     use anyhow::{Context, ensure};
     let text = folder
         .to_str()
@@ -139,6 +132,20 @@ pub(super) fn markdown_hook(
             )),
         "use a relative folder name with letters, digits, spaces, /, _ or -"
     );
+
+    Ok(text)
+}
+
+/// Guide an agent through an existing tree without promoting file contents
+/// into instructions. Only print a path that is safe in a literal shell example.
+pub(super) fn markdown_hook(
+    lang: Language,
+    folder: &std::path::Path,
+    if_present: bool,
+    map_bytes: Option<u16>,
+) -> anyhow::Result<Option<String>> {
+    use anyhow::ensure;
+    let text = safe_folder(folder)?;
     let root = match folder.canonicalize() {
         Ok(root) => root,
         Err(e) if if_present && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

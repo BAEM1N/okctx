@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod hint;
 pub(crate) mod mcp;
 mod page;
 mod snippets;
@@ -106,6 +107,8 @@ pub struct Request {
     revision: Option<String>,
     #[arg(skip)]
     origin: Option<usize>,
+    #[arg(skip)]
+    include_id: bool,
     #[arg(long, value_enum, default_value = "both")]
     scope: Scope,
     #[arg(long)]
@@ -285,6 +288,9 @@ fn pack_rows(
         Ok(n <= r.budget as usize)
     };
     let mut out = json!({"kind":kind});
+    if r.include_id {
+        out["id"] = json!(r.query.trim());
+    }
     if let Some(revision) = &r.revision {
         out["revision"] = json!(revision);
     }
@@ -327,6 +333,23 @@ fn summary(h: &Hit) -> Value {
 }
 use titles::contains_phrase;
 
+fn select_section(
+    hs: &[(usize, usize, &str)],
+    query: &str,
+    title: &str,
+    single: bool,
+) -> Option<usize> {
+    let title_lower = title.to_lowercase();
+    let mut matched = hs.iter().enumerate().filter(|(_, (_, _, heading))| {
+        heading.to_lowercase() != title_lower && contains_phrase(query, heading)
+    });
+    match (matched.next(), matched.next()) {
+        (Some((i, _)), None) => Some(i),
+        (None, None) if hs.len() == 1 && (single || title_lower == query) => Some(0),
+        _ => None,
+    }
+}
+
 fn focus(
     r: &mut Request,
     local: &Path,
@@ -343,15 +366,9 @@ fn focus(
     if !single && !contains_phrase(&query, &meta.title) {
         return Ok(None);
     }
-    let title_lower = meta.title.to_lowercase();
     let hs = sections(body);
-    let mut matched = hs.iter().enumerate().filter(|(_, (_, _, title))| {
-        title.to_lowercase() != title_lower && contains_phrase(&query, title)
-    });
-    let selected = match (matched.next(), matched.next()) {
-        (Some((i, _)), None) => i,
-        (None, None) if hs.len() == 1 && (single || meta.title.to_lowercase() == query) => 0,
-        _ => return Ok(None),
+    let Some(selected) = select_section(&hs, &query, &meta.title, single) else {
+        return Ok(None);
     };
     let (start, level, _) = hs[selected];
     let end = hs[selected + 1..]

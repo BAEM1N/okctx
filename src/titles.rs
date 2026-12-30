@@ -133,28 +133,54 @@ pub(crate) fn unique(
     let lower = query.to_lowercase();
     let keys = probes(&lower)?;
     let roots = selection.bundles()?;
-    let lookup = || lookup(selection, &roots, &lower, &keys, explain);
+    let lookup = || lookup(selection, &roots, &lower, &keys, explain, false);
     // The common path needs neither the schema setup nor a write connection.
     // End the first read transaction before reconciling or filling any cache.
     if let Ok(found) = lookup() {
         return Ok(found);
     }
-    for (_, root) in &roots {
+    reconcile(selection, &roots, true)?;
+    lookup()
+}
+fn reconcile(
+    selection: postings::Selection<'_>,
+    roots: &[(usize, PathBuf)],
+    cached: bool,
+) -> Result<()> {
+    for (_, root) in roots {
         let (mut db, bundle) =
-            catalog::bundle_index(root, selection.cache, true, false, selection.format)?;
+            catalog::bundle_index(root, selection.cache, cached, false, selection.format)?;
         if !small(&db, bundle, selection.folder())? {
             prepare(&mut db, bundle)?;
         }
     }
-    lookup()
+    Ok(())
 }
 
+pub(crate) fn warm(selection: postings::Selection<'_>) -> Result<()> {
+    reconcile(selection, &selection.bundles()?, false)
+}
+
+// Hooks may use the last prepared catalog but never initiate a scan or
+// database write. Their candidate is checked against the live file.
+pub(crate) fn existing(selection: postings::Selection<'_>, query: &str) -> Result<Option<String>> {
+    let lower = query.to_lowercase();
+    lookup(
+        selection,
+        &selection.bundles()?,
+        &lower,
+        &probes(&lower)?,
+        false,
+        true,
+    )
+}
 fn lookup(
     selection: postings::Selection<'_>,
     roots: &[(usize, PathBuf)],
     lower: &str,
     keys: &BTreeSet<i64>,
     explain: bool,
+    existing_only: bool,
 ) -> Result<Option<String>> {
     let folder = selection.folder();
     let upper = tree::upper(folder);
@@ -167,10 +193,15 @@ fn lookup(
     let mut count = 0;
     for (slot, root) in roots {
         let (bundle, revision): (i64, i64) = state.query_row(
-            params![selection.format.key(root).as_ref(), store::validated(root)],
+            params![
+                selection.format.key(root).as_ref(),
+                existing_only || store::validated(root)
+            ],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        store::remember(root);
+        if !existing_only {
+            store::remember(root);
+        }
         let prefix = postings::PREFIXES[*slot];
         let mut consider = |r: &rusqlite::Row<'_>, scan: bool| -> Result<bool> {
             let title = r.get_ref(1)?.as_str()?;
