@@ -141,6 +141,15 @@ pub(crate) fn hook_map(root: &Path, budget: usize) -> Result<Option<String>> {
     Ok(Some(out))
 }
 
+// Use the same key validation on a full scan, a watcher event and a
+// direct read. Only Windows uses backslash as a directory separator.
+fn relative_key(path: &Path, format: Format) -> Result<Option<String>> {
+    let key = path.to_str().context("non-UTF8 path")?;
+    #[cfg(windows)]
+    let key = &key.replace('\\', "/");
+    Ok(format.valid_key(key).then(|| key.to_owned()))
+}
+
 fn scan(
     root: &Path,
     old: &mut HashMap<String, (i64, i64)>,
@@ -154,11 +163,9 @@ fn scan(
         if !entry.file_type().is_file() || !format.eligible(path) {
             continue;
         }
-        let key = path
-            .strip_prefix(root)?
-            .to_str()
-            .context("non-UTF8 path")?
-            .replace('\\', "/");
+        let Some(key) = relative_key(path.strip_prefix(root)?, format)? else {
+            continue;
+        };
         let m = entry.metadata()?;
         let modified = m
             .modified()?
@@ -208,11 +215,12 @@ pub(crate) fn delta(
     root: &Path,
     cache: &Path,
     paths: &std::collections::BTreeSet<PathBuf>,
+    format: Format,
 ) -> Result<usize> {
     let mut db = store::open(cache)?;
     let (bundle, revision): (i64, i64) = db.query_row(
         "SELECT id,revision FROM bundles_v2 WHERE root=?",
-        [root.as_os_str().as_encoded_bytes()],
+        [format.key(root).as_ref()],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let mut changes = Vec::new();
@@ -222,19 +230,18 @@ pub(crate) fn delta(
         let visible = relative.components().all(|c| {
             matches!(c,std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.'))
         });
-        if !eligible(relative) || !visible {
+        if !format.eligible(relative) || !visible {
             continue;
         }
-        let key = relative
-            .to_str()
-            .context("non-UTF8 path")?
-            .replace('\\', "/");
+        let Some(key) = relative_key(relative, format)? else {
+            continue;
+        };
         let mut current = root.to_owned();
         let mut valid = true;
         for component in relative.components() {
             current.push(component);
             match current.symlink_metadata() {
-                Ok(m) if m.is_symlink() => {
+                Ok(m) if grep::is_link(&m) => {
                     valid = false;
                     break;
                 }
@@ -269,7 +276,7 @@ pub(crate) fn delta(
             key,
             modified,
             i64::try_from(m.len())?,
-            Format::Okf,
+            format,
         )?);
     }
     let n = changes.len() + deleted.len();
@@ -423,14 +430,6 @@ fn apply(
     Ok(())
 }
 
-pub(crate) fn bundle_db(
-    root: &Path,
-    cache: &Path,
-    cached: bool,
-    refresh: bool,
-) -> Result<(store::Database, i64)> {
-    bundle_index(root, cache, cached, refresh, Format::Okf)
-}
 pub(crate) fn bundle_index(
     root: &Path,
     cache: &Path,
@@ -742,6 +741,72 @@ mod tests {
         )?;
         assert_eq!(fallback.len(), next.len());
         assert!(fallback.iter().all(|h| h.record.is_none()));
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_events_force_same_size_rereads_rename_and_delete() -> Result<()> {
+        let dir = PathBuf::from(format!(
+            "target/delta-md-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let root = dir.join("docs");
+        fs::create_dir_all(root.join("target"))?;
+        let root = root.canonicalize()?;
+        let cache = dir.join("cache");
+        let file = root.join("index.md");
+        let other = root.join("moved.md");
+        let ignore = root.join("target/temp.md");
+        let md = Format::Markdown;
+        let query = |text: &str| {
+            postings::Selection {
+                roots: [&root, &root],
+                scope: Scope::Project,
+                cache: &cache,
+                branch: None,
+                format: md,
+            }
+            .shortlist(text, 3, false)
+        };
+        fs::write(&file, "# alpha\n")?;
+        let saved = file.metadata()?.modified()?;
+        bundle_index(&root, &cache, false, false, md)?;
+        assert_eq!(query("alpha")?.len(), 1);
+        fs::write(&file, "# bravo\n")?;
+        fs::File::options()
+            .write(true)
+            .open(&file)?
+            .set_modified(saved)?;
+        fs::write(&ignore, "# ignore\n")?;
+        assert_eq!(
+            delta(
+                &root,
+                &cache,
+                &[file.clone(), ignore.clone()].into_iter().collect(),
+                md
+            )?,
+            1
+        );
+        assert_eq!(query("bravo")?[0].id, "project:index.md");
+        assert!(query("alpha")?.is_empty() && query("ignore")?.is_empty());
+        fs::rename(&file, &other)?;
+        assert_eq!(
+            delta(
+                &root,
+                &cache,
+                &[file, other.clone()].into_iter().collect(),
+                md
+            )?,
+            2
+        );
+        assert_eq!(query("bravo")?[0].id, "project:moved.md");
+        fs::remove_file(&other)?;
+        delta(&root, &cache, &[other].into_iter().collect(), md)?;
+        assert!(query("bravo")?.is_empty());
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
 }

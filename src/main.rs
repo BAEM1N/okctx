@@ -517,6 +517,7 @@ fn main() -> Result<()> {
     if matches!(&cli.command,Cmd::Context(r) if r.markdown())
         || matches!(&cli.command,Cmd::Mcp(r) if r.markdown.is_some())
         || matches!(&cli.command,Cmd::Doctor(r) if r.markdown.is_some())
+        || matches!(&cli.command,Cmd::Watch(r) if r.markdown.is_some())
         || matches!(&cli.command,Cmd::Hint(r) if r.markdown.is_some())
         || matches!(
             &cli.command,

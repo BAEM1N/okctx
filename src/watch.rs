@@ -17,6 +17,9 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Monitor an ordinary Markdown directory, including index.md, in a separate project catalog
+    #[arg(long, value_name = "DIR")]
+    pub(crate) markdown: Option<PathBuf>,
     /// Check timestamps and sizes once, then exit
     #[arg(long)]
     once: bool,
@@ -27,11 +30,18 @@ pub struct Args {
     debounce_ms: u64,
 }
 
-fn report(root: &Path, cache: &Path, label: &str, kind: &str, paths: Option<usize>) -> Result<()> {
+fn report(
+    root: &Path,
+    cache: &Path,
+    label: &str,
+    kind: &str,
+    paths: Option<usize>,
+    format: Format,
+) -> Result<()> {
     let db = store::open(cache)?;
     let rev: i64 = db.query_row(
         "SELECT revision FROM bundles_v2 WHERE root=?",
-        [root.as_os_str().as_encoded_bytes()],
+        [format.key(root).as_ref()],
         |r| r.get(0),
     )?;
     let mut out = std::io::stdout().lock();
@@ -43,12 +53,21 @@ fn report(root: &Path, cache: &Path, label: &str, kind: &str, paths: Option<usiz
     out.flush()?;
     Ok(())
 }
-fn check(root: &Path, cache: &Path, label: &str, kind: &str) -> Result<()> {
-    catalog::bundle_db(root, cache, false, false)?;
-    report(root, cache, label, kind, None)
+fn check(root: &Path, cache: &Path, label: &str, kind: &str, format: Format) -> Result<()> {
+    catalog::bundle_index(root, cache, false, false, format)?;
+    report(root, cache, label, kind, None, format)
 }
 
 pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<()> {
+    let (local, format) = if let Some(md) = args.markdown {
+        ensure!(
+            matches!(args.scope, Scope::Project),
+            "--markdown is project-only"
+        );
+        (md, Format::Markdown)
+    } else {
+        (local, Format::Okf)
+    };
     let mut roots = Vec::new();
     for (label, path, skip) in [
         ("project", local, matches!(args.scope, Scope::Global)),
@@ -68,7 +87,7 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
     ensure!(!roots.is_empty(), "no existing bundles");
     if args.once {
         for (label, root) in &roots {
-            check(root, cache, label, "checked")?;
+            check(root, cache, label, "checked", format)?;
         }
         return Ok(());
     }
@@ -99,7 +118,7 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
         watcher.watch(root, RecursiveMode::Recursive)?;
     }
     for (label, root) in &roots {
-        check(root, cache, label, "ready")?;
+        check(root, cache, label, "ready", format)?;
     }
     loop {
         let mut next = rx.recv()?;
@@ -110,17 +129,27 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
             match next {
                 Ok(event) if !event.need_rescan() && !event.paths.is_empty() => {
                     for path in event.paths {
+                        if !roots.iter().any(|(_, root)| {
+                            path.strip_prefix(root).is_ok_and(|relative| {
+                                relative.components().all(|c| {
+                                    matches!(c,std::path::Component::Normal(name)
+                            if !name.to_string_lossy().starts_with('.') && !format.generated(name))
+                                })
+                            })
+                        }) {
+                            continue;
+                        }
                         if path.parent() == Some(cache_root.as_path())
                             && path
                                 .file_name()
                                 .is_some_and(|s| s.to_string_lossy().starts_with("search.sqlite3"))
-                            && !eligible(&path)
+                            && !format.eligible(&path)
                         {
                             continue;
                         }
-                        if path.is_dir() || (!eligible(&path) && !path.exists()) {
+                        if path.is_dir() || (!format.eligible(&path) && !path.exists()) {
                             full = true
-                        } else if eligible(&path) {
+                        } else if format.eligible(&path) {
                             touched.insert(path);
                         }
                     }
@@ -148,8 +177,8 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
                 .cloned()
                 .collect::<BTreeSet<_>>();
             if !paths.is_empty() {
-                match catalog::delta(root, cache, &paths) {
-                    Ok(n) if n > 0 => report(root, cache, label, "delta", Some(n))?,
+                match catalog::delta(root, cache, &paths, format) {
+                    Ok(n) if n > 0 => report(root, cache, label, "delta", Some(n), format)?,
                     Ok(_) => {}
                     Err(e) => {
                         eprintln!("watch: {e}");
@@ -158,7 +187,7 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
                 }
             }
             if full {
-                check(root, cache, label, "reconciled")?;
+                check(root, cache, label, "reconciled", format)?;
             }
         }
     }
