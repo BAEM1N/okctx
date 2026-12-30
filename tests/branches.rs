@@ -63,6 +63,7 @@ fn scoped_stats_ties_and_stream_switches_match_a_fresh_rank() {
     assert!(err.contains("packed=7 reused=1"), "{err}");
     assert!(err.contains("packed=122 reused=1"), "{err}");
     assert!(!err.contains("packed=147"));
+    assert!(p.get("docs/한%_글/file000.md").starts_with("# 배포 rare"));
 }
 
 #[test]

@@ -210,6 +210,9 @@ fn initialize(cache: &Path) -> Result<Connection> {
             tf REAL NOT NULL,PRIMARY KEY(bundle,term,doc)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS docs_path_lengths ON docs_v2(bundle,path,len) WHERE meta IS NOT NULL;
         CREATE INDEX IF NOT EXISTS terms_by_doc ON terms_v2(doc);
+        CREATE TABLE IF NOT EXISTS title_revisions_v1(bundle INTEGER PRIMARY KEY REFERENCES bundles_v2(id) ON DELETE CASCADE,revision INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS title_keys_v1(doc INTEGER PRIMARY KEY REFERENCES docs_v2(id) ON DELETE CASCADE,bundle INTEGER NOT NULL,digest INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS title_lookup_v1 ON title_keys_v1(bundle,digest);
         CREATE TABLE IF NOT EXISTS grep_v1(doc INTEGER PRIMARY KEY REFERENCES docs_v2(id) ON DELETE CASCADE, bits BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS trigram_roots(bundle INTEGER PRIMARY KEY REFERENCES bundles_v2(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS trigram_segments(id INTEGER PRIMARY KEY,bundle INTEGER NOT NULL,width INTEGER NOT NULL,planes BLOB NOT NULL);

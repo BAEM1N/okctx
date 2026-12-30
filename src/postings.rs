@@ -301,7 +301,7 @@ impl Snapshot {
     }
 }
 
-const PREFIXES: [&str; 2] = ["project", "global"];
+pub(crate) const PREFIXES: [&str; 2] = ["project", "global"];
 
 // The folder is normalized once. It determines the set of roots, corpus
 // statistics, in-memory positions, and cached postings, not a post-filter.

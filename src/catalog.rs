@@ -332,6 +332,17 @@ fn apply(
         )?;
     }
     {
+        let mut titles = if dirty && titles::current(&tx, bundle, revision)? {
+            // Deletions follow the document's foreign key. New keys and the
+            // revision marker become visible with the same commit as BM25.
+            tx.execute(
+                "UPDATE title_revisions_v1 SET revision=revision+1 WHERE bundle=?",
+                [bundle],
+            )?;
+            Some(tx.prepare("INSERT INTO title_keys_v1(doc,bundle,digest) VALUES(?,?,?)")?)
+        } else {
+            None
+        };
         let mut del = tx.prepare("DELETE FROM docs_v2 WHERE bundle=? AND path=?")?;
         let mut put =
             tx.prepare("INSERT INTO docs_v2(bundle,path,mtime,size,meta,len) VALUES(?,?,?,?,?,?)")?;
@@ -345,6 +356,9 @@ fn apply(
         }
         for change in changes {
             let mut tf = HashMap::new();
+            let digest = titles
+                .as_ref()
+                .and_then(|_| change.meta.as_ref().map(|m| titles::key(&m.title)));
             let (meta, len) = if let Some(meta) = change.meta {
                 let encoded = serde_json::to_string(&meta)?;
                 let hit = Hit {
@@ -369,6 +383,9 @@ fn apply(
                 meta,
                 len as i64
             ])?;
+            if let (Some(stmt), Some(digest)) = (&mut titles, digest) {
+                stmt.execute(params![id, bundle, digest])?;
+            }
             for (word, f) in tf {
                 term.execute(params![bundle, word, id, f])?;
             }

@@ -26,6 +26,7 @@ mod rank;
 mod remote;
 mod setup;
 mod store;
+mod titles;
 mod tree;
 mod watch;
 use native::Backend;

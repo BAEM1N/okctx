@@ -318,16 +318,7 @@ fn pack_rows(
 fn summary(h: &Hit) -> Value {
     json!([h.id, h.meta.title, h.meta.description, h.meta.tags])
 }
-fn contains_phrase(query: &str, phrase: &str) -> bool {
-    let phrase = phrase.trim().to_lowercase();
-    if phrase.is_empty() {
-        return false;
-    }
-    query.match_indices(&phrase).any(|(i, _)| {
-        !query[..i].ends_with(char::is_alphanumeric)
-            && !query[i + phrase.len()..].starts_with(char::is_alphanumeric)
-    })
-}
+use titles::contains_phrase;
 
 fn focus(
     r: &mut Request,
@@ -633,6 +624,7 @@ fn one(
     if via == Via::Tree && !r.handoffs && (r.via != Via::Auto || scoped) {
         return browse(&r, &local, &global, cache, branch);
     }
+    let mut scan_titles = false;
     let search_settings = if via == Via::Search {
         let mut settings = Settings::resolve(
             home,
@@ -669,7 +661,31 @@ fn one(
         {
             return emit_hits(&r, &found, &local, &global, cache, None);
         }
-        if !r.focus
+        if r.focus
+            && r.offset == 0
+            && r.mode.is_none_or(|m| m == Mode::Bm25)
+            && !decision::comparison(q)
+        {
+            if r.refresh {
+                scan_titles = true;
+            } else {
+                match titles::unique(selected, q, r.explain) {
+                    Ok(Some(id)) => {
+                        if let Some(out) = focus(&mut r.clone(), &local, &global, &id, false)? {
+                            return Ok(out);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        scan_titles = true;
+                        if r.explain {
+                            eprintln!("sqlite focus: scan ({e})");
+                        }
+                    }
+                }
+            }
+        }
+        if !scan_titles
             && !r.rerank
             && !r.refresh
             && settings.mode == Mode::Bm25
@@ -745,11 +761,7 @@ fn one(
     }
     let settings = search_settings.unwrap();
     let q = q.to_owned();
-    if r.focus
-        && !decision::comparison(&q)
-        && r.offset == 0
-        && r.mode.is_none_or(|m| m == Mode::Bm25)
-    {
+    if scan_titles {
         let lower = q.to_lowercase();
         let mut matches = hits
             .iter()
