@@ -64,8 +64,14 @@ fn offline_preparation_matches_normal_ranking_and_rejects_stale_or_damaged_lists
         assert_eq!(loaded, q != "rare27", "{q}");
     }
     assert_eq!(branch, search("release", &["--under", "project:ops"]));
-    assert_eq!(warm(), report);
     let db = rusqlite::Connection::open(p.path("cache/search.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_rewrite BEFORE DELETE ON prepared_terms_v1
+        BEGIN SELECT RAISE(ABORT,'unchanged postings must not be rewritten'); END;",
+    )
+    .unwrap();
+    assert_eq!(warm(), report);
+    db.execute_batch("DROP TRIGGER refuse_rewrite").unwrap();
     assert_eq!(
         db.execute(
             "UPDATE prepared_terms_v1 SET packed=zeroblob(length(packed)) WHERE term='release'",
@@ -76,6 +82,12 @@ fn offline_preparation_matches_normal_ranking_and_rejects_stale_or_damaged_lists
     );
     assert_eq!(search("release", &[]), original[1]);
     assert_eq!(warm(), report);
+    assert!(search("release", &[]).1);
+    db.execute("DELETE FROM prepared_terms_v1 WHERE term='release'", [])
+        .unwrap();
+    assert!(!search("release", &[]).1);
+    assert_eq!(warm(), report);
+    assert!(search("release", &[]).1);
     p.put(
         "okf/new.md",
         "---\ntype: Note\ntitle: Release Release Release\n---\n# Added",
@@ -101,6 +113,17 @@ fn prepare_is_explicit_local_and_safe_for_small_markdown_projects() {
     assert_eq!(r["terms"], json!(0));
     assert_eq!(r["posting_bytes"], json!(0));
     assert_eq!(r["documents"], json!(1));
+    let sqlite = rusqlite::Connection::open(p.path("cache/search.sqlite3")).unwrap();
+    sqlite
+        .execute_batch(
+            "CREATE TRIGGER no_insert BEFORE INSERT ON prepared_ready_v1
+        BEGIN SELECT RAISE(ABORT,'already prepared');END;",
+        )
+        .unwrap();
+    assert_eq!(
+        p.json(&["watch", "--markdown", "docs", "--once", "--warm"]),
+        r
+    );
     assert_eq!(p.get("docs/readme.md"), "# Introduction\n## First\nHello");
     assert!(!p.path("models").exists());
     let db = rusqlite::Connection::open(p.path("cache/search.sqlite3")).unwrap();

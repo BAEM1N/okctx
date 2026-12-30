@@ -9,7 +9,10 @@ const MIN_DOCS: usize = 1024;
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS prepared_terms_v1(
     bundle INTEGER NOT NULL REFERENCES bundles_v2(id) ON DELETE CASCADE,
     term TEXT NOT NULL,revision INTEGER NOT NULL,packed BLOB NOT NULL,
-    PRIMARY KEY(bundle,term)) WITHOUT ROWID;";
+    PRIMARY KEY(bundle,term)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS prepared_ready_v1(
+    bundle INTEGER PRIMARY KEY REFERENCES bundles_v2(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL, terms INTEGER NOT NULL, bytes INTEGER NOT NULL);";
 
 fn hasher(bundle: i64, revision: i64, word: &str) -> blake3::Hasher {
     let mut h = blake3::Hasher::new();
@@ -149,15 +152,82 @@ fn compile(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<Vec<(String, Vec
     Ok(out)
 }
 
+// A warm index with no eligible terms also counts as complete. Check its
+// revision and the stamps of all stored lists (at most 4 MiB) before reusing
+// it. This does not scan the dictionary or allocate a document snapshot.
+fn cached(tx: &Connection, bundle: i64, revision: i64) -> Result<Option<(usize, usize, usize)>> {
+    let info = tx
+        .query_row(
+            "SELECT length(l.packed)/12, m.terms, m.bytes FROM prepared_ready_v1 m
+         JOIN lengths_v1 l ON l.bundle=m.bundle AND l.revision=m.revision
+         WHERE m.bundle=? AND m.revision=? AND length(l.packed)%12=0",
+            params![bundle, revision],
+            |r| {
+                Ok((
+                    r.get::<_, u32>(0)? as usize,
+                    r.get::<_, u32>(1)? as usize,
+                    r.get::<_, u32>(2)? as usize,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((_, terms, bytes)) = info else {
+        return Ok(None);
+    };
+    if terms > MAX_TERMS || bytes > WINDOW_WORDS * 2 {
+        return Ok(None);
+    }
+    let mut left = bytes;
+    let mut read =
+        tx.prepare("SELECT term,revision,packed FROM prepared_terms_v1 WHERE bundle=?")?;
+    let mut rows = read.query([bundle])?;
+    for _ in 0..terms {
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let word = row.get_ref(0)?.as_str()?;
+        let data = row.get_ref(2)?.as_blob()?;
+        if row.get::<_, i64>(1)? != revision
+            || word.len() > 64
+            || !(34..=left).contains(&data.len())
+            || !data.len().is_multiple_of(2)
+        {
+            return Ok(None);
+        }
+        let (stamp, body) = data.split_at(32);
+        if hasher(bundle, revision, word)
+            .update(body)
+            .finalize()
+            .as_bytes()
+            != stamp
+        {
+            return Ok(None);
+        }
+        left -= data.len();
+    }
+    if left != 0 || rows.next()?.is_some() {
+        return Ok(None);
+    }
+    Ok(info)
+}
+
+fn report(label: &str, revision: i64, docs: usize, terms: usize, bytes: usize) -> Value {
+    json!({"kind":"prepared","scope":label,"revision":revision,"documents":docs,"terms":terms,"posting_bytes":bytes})
+}
+
 pub(crate) fn warm(root: &Path, cache: &Path, format: Format, label: &str) -> Result<Value> {
     let (mut db, bundle) = catalog::bundle_requested(root, cache, false, false, format, true)?;
     titles::prepare(&mut db, bundle)?;
+    db.execute_batch(SCHEMA)?;
     let tx = db.transaction()?;
     let revision: i64 = tx.query_row(
         "SELECT revision FROM bundles_v2 WHERE id=?",
         [bundle],
         |r| r.get(0),
     )?;
+    if let Some((docs, terms, bytes)) = cached(&tx, bundle, revision)? {
+        return Ok(report(label, revision, docs, terms, bytes));
+    }
     let snapshot = Snapshot::read(&tx, root, bundle, revision, "")?;
     let docs = snapshot.docs.len();
     let data = compile(&tx, &snapshot)?;
@@ -173,7 +243,6 @@ pub(crate) fn warm(root: &Path, cache: &Path, format: Format, label: &str) -> Re
         )? == revision,
         "index changed during preparation, rerun with --warm"
     );
-    tx.execute_batch(SCHEMA)?;
     tx.execute("DELETE FROM prepared_terms_v1 WHERE bundle=?", [bundle])?;
     let mut bytes = 0;
     {
@@ -185,10 +254,12 @@ pub(crate) fn warm(root: &Path, cache: &Path, format: Format, label: &str) -> Re
             bytes += payload.len();
         }
     }
+    tx.execute(
+        "INSERT OR REPLACE INTO prepared_ready_v1 VALUES(?,?,?,?)",
+        params![bundle, revision, data.len() as i64, bytes as i64],
+    )?;
     tx.commit()?;
-    Ok(
-        json!({"kind":"prepared","scope":label,"revision":revision,"documents":docs,"terms":data.len(),"posting_bytes":bytes}),
-    )
+    Ok(report(label, revision, docs, data.len(), bytes))
 }
 
 #[cfg(test)]
