@@ -7,6 +7,12 @@ pub(super) const MAX_LINE: u64 = 1_048_576;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
+enum PathMatch {
+    Contains,
+    Prefix,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum View {
     Outline,
     Summary,
@@ -27,6 +33,8 @@ enum Line {
 struct Turn {
     query: Option<String>,
     literal: Option<bool>,
+    path: Option<PathMatch>,
+    count: Option<bool>,
     snippets: Option<bool>,
     focus: Option<bool>,
     id: Option<String>,
@@ -130,6 +138,31 @@ fn apply(mut r: Request, turn: Turn) -> Result<Request> {
                             || r.semantic_on_miss.is_some())),
                 "choose compatible query options"
             );
+            if let Some(path) = turn.path {
+                ensure!(
+                    r.via == Via::Auto
+                        && turn.literal != Some(true)
+                        && !r.exact
+                        && !r.focus
+                        && !r.snippets
+                        && !r.summary
+                        && r.evidence.is_none()
+                        && !r.rrf
+                        && !r.rerank,
+                    "choose only one query selector"
+                );
+                r.via = match path {
+                    PathMatch::Contains => Via::Path,
+                    PathMatch::Prefix => Via::Prefix,
+                };
+                r.count = turn.count.unwrap_or(false);
+                r.mode = None;
+                r.tree_on_miss = false;
+                r.semantic_on_miss = None;
+                r.grep_on_miss = None;
+            } else {
+                ensure!(turn.count.is_none(), "count requires a path selector");
+            }
             if turn.literal == Some(true) {
                 ensure!(
                     r.via == Via::Auto
@@ -147,8 +180,12 @@ fn apply(mut r: Request, turn: Turn) -> Result<Request> {
         }
         (None, Some(id)) => {
             ensure!(
-                turn.literal.is_none() && turn.snippets.is_none() && turn.focus.is_none(),
-                "literal, snippets and focus require query"
+                turn.literal.is_none()
+                    && turn.snippets.is_none()
+                    && turn.focus.is_none()
+                    && turn.path.is_none()
+                    && turn.count.is_none(),
+                "literal, snippets, focus and path options require query"
             );
             ensure!(
                 turn.under.is_none(),
@@ -227,7 +264,8 @@ pub(super) fn protocol() -> Value {
         "input":"One JSON string or object per line. Specify query or id, never both.",
         "max_line_bytes":MAX_LINE,
         "shared":["offset","limit","budget","cite"],
-        "query":["under","literal","snippets","focus"],
+        "query":["under","literal","snippets","focus","path","count"],
+        "path":"contains or prefix, case-sensitive relative to under. count=true returns one total instead of IDs.",
         "id":["view","section","line","if_revision"],
         "document_views":["outline","summary","inspect","full"],
         "folder_views":["tree","handoffs"],

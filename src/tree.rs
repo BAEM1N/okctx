@@ -99,21 +99,9 @@ pub fn page(
         eprintln!("No bundle found. Run okctx paths.");
         return show(vec![], under, window.0, window.1);
     }
-    let indexed = || -> Result<serde_json::Value> {
-        // Validation may change the revision. Finish all writes before holding
-        // one read snapshot for directory counts and the selected titles.
-        let mut keys = vec![];
-        for (name, root) in &bundles {
-            let (_, bundle) = catalog::bundle_index(root, cache, !refresh, refresh, format)?;
-            keys.push((*name, bundle));
-        }
-        let mut db = store::open(cache)?;
-        let tx = db.transaction()?;
-        let out = page_in_snapshot(&tx, &keys, relative, window)?;
-        tx.commit()?;
-        Ok(out)
-    };
-    match indexed() {
+    match snapshot(&bundles, cache, format, refresh, |db, keys| {
+        page_in_snapshot(db, keys, relative, window)
+    }) {
         Ok(v) => Ok(v),
         Err(e) => {
             eprintln!("indexed tree unavailable ({e}), collecting entries");
@@ -126,6 +114,59 @@ pub fn page(
             show(hits, under, window.0, window.1)
         }
     }
+}
+
+// Use a read-only connection on a prepared catalog. Reconcile every root
+// before taking the multi-bundle snapshot, without holding a lock during I/O.
+pub(crate) fn snapshot<T>(
+    bundles: &[(&str, PathBuf)],
+    cache: &Path,
+    format: Format,
+    refresh: bool,
+    read: impl FnOnce(&rusqlite::Connection, &[(&str, i64)]) -> Result<T>,
+) -> Result<T> {
+    use rusqlite::{OptionalExtension, params};
+    let mut db = if refresh {
+        None
+    } else {
+        store::reader(cache).ok()
+    };
+    for pass in 0..=1 {
+        if let Some(conn) = db.as_mut() {
+            let tx = conn.transaction()?;
+            let mut keys = Vec::with_capacity(bundles.len());
+            {
+                let mut state = tx.prepare_cached(
+                    "SELECT id FROM bundles_v2 WHERE root=? AND (unixepoch()-checked BETWEEN 0 AND 59 OR ?)"
+                )?;
+                for (name, root) in bundles {
+                    if let Some(id) = state
+                        .query_row(
+                            params![format.key(root).as_ref(), store::validated(root)],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                    {
+                        keys.push((*name, id));
+                    }
+                }
+            }
+            if keys.len() == bundles.len() {
+                let out = read(&tx, &keys)?;
+                tx.commit()?;
+                for (_, root) in bundles {
+                    store::remember(root);
+                }
+                return Ok(out);
+            }
+        }
+        ensure!(pass == 0, "could not validate path catalog");
+        for (_, root) in bundles {
+            catalog::bundle_index(root, cache, !refresh, refresh, format)?;
+        }
+        db = Some(store::reader(cache)?);
+    }
+    unreachable!()
 }
 
 fn page_in_snapshot(

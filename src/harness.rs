@@ -2,6 +2,7 @@ use super::*;
 pub(crate) mod hint;
 pub(crate) mod mcp;
 mod page;
+mod paths;
 mod snippets;
 mod stream;
 use clap::CommandFactory;
@@ -13,6 +14,10 @@ enum Via {
     Skip,
     Tree,
     Grep,
+    /// Match a literal, case-sensitive substring of the relative file path
+    Path,
+    /// Seek a case-sensitive file path prefix relative to the selected folder
+    Prefix,
     Search,
 }
 #[derive(ValueEnum, Clone, Copy, PartialEq, Debug)]
@@ -55,6 +60,9 @@ pub struct Request {
     overlap_routing: bool,
     #[arg(long, value_enum, default_value = "auto")]
     via: Via,
+    /// Count matching document IDs only. Use with --via path or --via prefix and no offset.
+    #[arg(long)]
+    count: bool,
     /// Read ranked Markdown bodies in one call. Auto limits clear semantic matches.
     #[arg(long, value_enum, conflicts_with_all=["section","summary","focus"])]
     evidence: Option<Evidence>,
@@ -182,7 +190,7 @@ pub fn schema(context_only: bool) -> Result<()> {
     let context = json!({
         "next":"optional offset within this result set",
         "levels":["tree","summary","outline/inspect","read","full"],
-        "rows":{"handoffs":["id","goal","next action","date"],"inspect":["revision, review, input, source or link","values"],"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
+        "rows":{"handoffs":["id","goal","next action","date"],"inspect":["revision, review, input, source or link","values"],"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"path":["id"],"count":["number of matching documents"],"tree":["key","count or title"],"grep":["id","line","preview"],
         "search":["id","title"],"snippets":["id","line or null","character offset or null","exact quote or null","revision if --cite"],"summary":["id","title","description","tags"],
         "outline":["section","depth","heading"]},
         "read":"text with id and section. With --cite or --line, lines is the inclusive one-based source range of this chunk. Resume with the same selector and --offset next.",
@@ -474,6 +482,10 @@ fn one(
     let q = r.query.trim();
     ensure!(!q.is_empty(), "empty query");
     let scoped = q.starts_with("project:") || q.starts_with("global:");
+    ensure!(
+        !r.count || matches!(r.via, Via::Path | Via::Prefix),
+        "--count requires --via path or --via prefix"
+    );
     if r.line.is_some() || r.if_revision.is_some() {
         ensure!(
             scoped && q.ends_with(".md") && r.via == Via::Auto,
@@ -603,6 +615,36 @@ fn one(
         !r.summary || via == Via::Search,
         "--summary requires a search or document ID"
     );
+    if matches!(via, Via::Path | Via::Prefix) {
+        ensure!(
+            !r.focus
+                && r.mode.is_none()
+                && !r.rerank
+                && !r.rrf
+                && !r.tree_on_miss
+                && r.semantic_on_miss.is_none()
+                && r.grep_on_miss.is_none(),
+            "path lookup does not use ranking or fallback flags"
+        );
+        ensure!(!r.count || r.offset == 0, "--count does not take an offset");
+        ensure!(
+            !scoped
+                && !q.contains(['\0', '\\', ':'])
+                && !q.starts_with('/')
+                && q.split('/').all(|s| s != "." && s != ".."),
+            "use a relative path fragment with forward slashes and --under to set the folder"
+        );
+        return paths::find(
+            &r,
+            postings::Selection {
+                roots: [&local, &global],
+                scope: r.scope,
+                cache,
+                format: r.format(),
+                branch,
+            },
+        );
+    }
     if via == Via::Skip {
         return packet(&r, "skip", vec![], None);
     }

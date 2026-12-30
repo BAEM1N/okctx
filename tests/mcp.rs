@@ -190,6 +190,18 @@ fn one_local_tool_preserves_cursors_scope_and_revisions() {
     assert!(!list.to_string().contains("SECRET"));
     let id = "project:ops/release.md";
     assert_eq!(s.push(json!({"id":"project:ops"}))["rows"][0][0], id);
+    assert_eq!(
+        s.push(json!({"query":"rel","path":"prefix"}))["rows"],
+        json!([[id]])
+    );
+    assert_eq!(
+        s.push(json!({"query":".md","path":"contains","count":true}))["rows"],
+        json!([[1]])
+    );
+    assert_eq!(
+        s.push(json!({"query":"hidden","path":"contains"}))["rows"],
+        json!([])
+    );
     let found = s.push(json!({"query":"Deploy"}));
     assert_eq!(found["rows"], json!([[id, "Deploy"]]));
     let outline = s.push(json!({"id":id,"cite":true}));
@@ -222,6 +234,10 @@ fn one_local_tool_preserves_cursors_scope_and_revisions() {
         json!({"id":"global:global.md","view":"full"}),
         json!({"id":"project:other/hidden.md","view":"full"}),
         json!({"query":"SECRET","under":"project:"}),
+        json!({"query":"hidden","under":"project:other","path":"prefix"}),
+        json!({"query":"secret","path":"prefix","literal":true}),
+        json!({"query":"secret","count":true}),
+        json!({"id":id,"path":"contains"}),
         json!({"id":id,"line":2}),
         json!({"id":id,"view":"inspect"}),
         json!({"query":"Deploy","limit":4}),
