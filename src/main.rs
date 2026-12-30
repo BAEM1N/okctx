@@ -429,13 +429,22 @@ fn parse<'a>(s: &'a str, name: &str) -> Result<Option<(Meta, &'a str)>> {
                     .or(field("version"))
                     .map(String::from),
                 resource: field("resource").map(String::from),
-                tags: v
-                    .get("tags")
-                    .and_then(|x| x.as_sequence())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect(),
+                tags: match &v["tags"] {
+                    serde_yaml_ng::Value::Sequence(tags) => tags
+                        .iter()
+                        .filter_map(|v| {
+                            v.as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(String::from)
+                        })
+                        .collect(),
+                    tag => tag
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(String::from)
+                        .into_iter()
+                        .collect(),
+                },
             };
             let body = &s[s.len() - lines.map(str::len).sum::<usize>()..];
             return Ok(Some((meta, body)));

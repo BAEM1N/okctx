@@ -21,6 +21,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std","l
 tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"] }
 blake3 = "1"
 memchr = "2"
+percent-encoding = "2.3"
 rayon = "1.12"
 notify = "8.2"
 

@@ -984,7 +984,7 @@ fn expand(
             let Event::Start(Tag::Link { dest_url, .. }) = event else {
                 continue;
             };
-            let Some(next) = knowledge::target(&id, &dest_url) else {
+            let Some(next) = knowledge::target_as(&id, &dest_url, r.format()) else {
                 continue;
             };
             if branch.as_ref().is_some_and(|b| !next.starts_with(b)) || !seen.insert(next.clone()) {

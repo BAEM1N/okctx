@@ -247,24 +247,77 @@ pub struct Audit {
     id: Option<String>,
 }
 
+/// Resolve an OKF path without consulting the filesystem. Split URI segments
+/// before decoding so an escaped separator cannot change the selected scope.
 pub(super) fn target(id: &str, url: &str) -> Option<String> {
+    target_as(id, url, Format::Okf)
+}
+
+pub(super) fn target_as(id: &str, url: &str, format: Format) -> Option<String> {
     let path = url.split(['#', '?']).next()?;
-    if !path.ends_with(".md") || path.starts_with('/') || path.contains([':', '\\']) {
+    if path.is_empty() || path.starts_with("//") || path.contains([':', '\\']) {
         return None;
     }
     let (scope, key) = id.split_once(':')?;
-    let mut parts = key.split('/').collect::<Vec<_>>();
-    parts.pop();
-    for p in path.split('/') {
-        match p {
-            "" | "." => (),
-            ".." => {
+    let mut parts = if path.starts_with('/') {
+        vec![]
+    } else {
+        let mut base = key
+            .split('/')
+            .map(std::borrow::Cow::Borrowed)
+            .collect::<Vec<_>>();
+        base.pop();
+        base
+    };
+    let mut encoded = path.strip_prefix('/').unwrap_or(path).split('/').peekable();
+    while let Some(part) = encoded.next() {
+        match part {
+            "" => return None,
+            "." if encoded.peek().is_some() => continue,
+            ".." if encoded.peek().is_some() => {
                 parts.pop()?;
+                continue;
             }
-            _ => parts.push(p),
+            _ => {}
         }
+        let segment = percent_encoding::percent_decode_str(part)
+            .decode_utf8()
+            .ok()?;
+        if segment.starts_with('.')
+            || segment.contains(['/', '\\', ':'])
+            || segment.contains(char::is_control)
+        {
+            return None;
+        }
+        parts.push(segment);
     }
-    Some(format!("{scope}:{}", parts.join("/")))
+    let doc = parts.join("/");
+    format.valid_key(&doc).then(|| format!("{scope}:{doc}"))
+}
+
+// OKF v0.3 allows a single item in each of its list fields.
+pub(crate) fn items(v: &Value) -> &[Value] {
+    match v {
+        Value::Null => &[],
+        Value::String(s) if s.trim().is_empty() => &[],
+        Value::Array(entries) => entries,
+        entry => std::slice::from_ref(entry),
+    }
+}
+
+fn provenance(id: &str, v: &Value) -> BTreeSet<String> {
+    let paths = [
+        &v["resource"],
+        &v["computation"],
+        &v["executor"]["resource"],
+        &v["attester"]["resource"],
+    ];
+    paths
+        .into_iter()
+        .chain((v["status"] == "deprecated").then_some(&v["superseded_by"]))
+        .chain(items(&v["sources"]).iter().map(|s| &s["resource"]))
+        .filter_map(|p| target(id, p.as_str()?))
+        .collect()
 }
 
 pub fn audit(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<()> {
@@ -343,12 +396,8 @@ fn report(a: Audit, local: PathBuf, global: PathBuf, cache: &Path) -> Result<Val
         for to in links(&h.id, body) {
             edges.insert((&h.id, to));
         }
-        for s in meta["sources"].as_array().into_iter().flatten() {
-            if let Some(u) = s["resource"].as_str() {
-                if let Some(to) = target(&h.id, u) {
-                    edges.insert((&h.id, to));
-                }
-            }
+        for to in provenance(&h.id, &meta) {
+            edges.insert((&h.id, to));
         }
     }
     for (from, to) in edges {

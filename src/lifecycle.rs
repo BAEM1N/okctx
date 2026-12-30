@@ -135,7 +135,7 @@ pub fn inspect(local: &Path, id: &str, raw: &str, meta: &Meta, body: &str) -> Re
             rows.push(json!(["input", pair[0], pair[1]]));
         }
     }
-    for s in v["sources"].as_array().into_iter().flatten() {
+    for s in knowledge::items(&v["sources"]) {
         if let Some(url) = s["resource"].as_str() {
             rows.push(json!(["source", url]));
         }

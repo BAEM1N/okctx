@@ -1203,6 +1203,7 @@ dependencies = [
  "memchr",
  "notify",
  "ort",
+ "percent-encoding",
  "pulldown-cmark",
  "rayon",
  "rusqlite",
