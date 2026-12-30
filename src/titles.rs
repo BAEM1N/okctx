@@ -75,14 +75,31 @@ fn prepare(db: &mut Connection, bundle: i64) -> Result<()> {
     tx.execute("DELETE FROM title_keys_v1 WHERE bundle=?", [bundle])?;
     {
         let mut scan=tx.prepare("SELECT id,json_extract(meta,'$.title') FROM docs_v2 WHERE bundle=? AND meta IS NOT NULL")?;
-        let mut put = tx.prepare("INSERT INTO title_keys_v1(doc,bundle,digest) VALUES (?,?,?)")?;
+        // One SQL statement per block, without keeping a second copy of all
+        // titles. The last partial block uses a single prepared row insert.
+        const BLOCK: usize = 128;
+        let values = std::iter::repeat_n("(?,?,?)", BLOCK)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut bulk = tx.prepare(&format!(
+            "INSERT INTO title_keys_v1(doc,bundle,digest) VALUES {values}"
+        ))?;
+        let mut entries = Vec::with_capacity(3 * BLOCK);
         let mut rows = scan.query([bundle])?;
         while let Some(row) = rows.next()? {
-            put.execute(params![
+            entries.extend([
                 row.get::<_, i64>(0)?,
                 bundle,
-                key(row.get_ref(1)?.as_str()?)
-            ])?;
+                key(row.get_ref(1)?.as_str()?),
+            ]);
+            if entries.len() == 3 * BLOCK {
+                bulk.execute(rusqlite::params_from_iter(&entries))?;
+                entries.clear();
+            }
+        }
+        let mut put = tx.prepare("INSERT INTO title_keys_v1(doc,bundle,digest) VALUES(?,?,?)")?;
+        for triple in entries.chunks_exact(3) {
+            put.execute(rusqlite::params_from_iter(triple))?;
         }
     }
     tx.execute(
@@ -93,6 +110,21 @@ fn prepare(db: &mut Connection, bundle: i64) -> Result<()> {
     Ok(())
 }
 
+// Check a small path range before enumerating a common title across the
+// whole repository. LIMIT makes this a bounded probe of the covering index.
+fn small(db: &Connection, bundle: i64, folder: &str) -> Result<bool> {
+    let Some(upper) = tree::upper(folder) else {
+        return Ok(false);
+    };
+    let large: bool = db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM docs_v2 INDEXED BY docs_path_lengths
+         WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<? LIMIT 1 OFFSET 64)",
+        )?
+        .query_row(params![bundle, folder, upper], |row| row.get(0))?;
+    Ok(!large)
+}
+
 pub(crate) fn unique(
     selection: postings::Selection<'_>,
     query: &str,
@@ -100,45 +132,92 @@ pub(crate) fn unique(
 ) -> Result<Option<String>> {
     let lower = query.to_lowercase();
     let keys = probes(&lower)?;
-    let mut sources = vec![];
-    for (slot, root) in selection.bundles()? {
-        let (mut db, bundle) =
-            catalog::bundle_index(&root, selection.cache, true, false, selection.format)?;
-        prepare(&mut db, bundle)?;
-        sources.push((postings::PREFIXES[slot], bundle));
+    let roots = selection.bundles()?;
+    let lookup = || lookup(selection, &roots, &lower, &keys, explain);
+    // The common path needs neither the schema setup nor a write connection.
+    // End the first read transaction before reconciling or filling any cache.
+    if let Ok(found) = lookup() {
+        return Ok(found);
     }
+    for (_, root) in &roots {
+        let (mut db, bundle) =
+            catalog::bundle_index(root, selection.cache, true, false, selection.format)?;
+        if !small(&db, bundle, selection.folder())? {
+            prepare(&mut db, bundle)?;
+        }
+    }
+    lookup()
+}
+
+fn lookup(
+    selection: postings::Selection<'_>,
+    roots: &[(usize, PathBuf)],
+    lower: &str,
+    keys: &BTreeSet<i64>,
+    explain: bool,
+) -> Result<Option<String>> {
     let folder = selection.folder();
     let upper = tree::upper(folder);
     let mut db = store::reader(selection.cache)?;
     let tx = db.transaction()?;
-    let mut stmt = tx.prepare_cached(
-        "SELECT d.path,json_extract(d.meta,'$.title') FROM title_keys_v1 k INDEXED BY title_lookup_v1
-        CROSS JOIN docs_v2 d ON d.id=k.doc AND d.bundle=k.bundle
-        WHERE k.bundle=?1 AND k.digest=?2 AND d.path>=?3 AND d.path<coalesce(?4,x'')",
+    let mut state=tx.prepare_cached(
+        "SELECT id,revision FROM bundles_v2 WHERE root=? AND (unixepoch()-checked BETWEEN 0 AND 59 OR ?)"
     )?;
     let mut found = None;
     let mut count = 0;
-    for (prefix, bundle) in sources {
-        let revision: i64 = tx.query_row(
-            "SELECT revision FROM bundles_v2 WHERE id=?",
-            [bundle],
-            |r| r.get(0),
+    for (slot, root) in roots {
+        let (bundle, revision): (i64, i64) = state.query_row(
+            params![selection.format.key(root).as_ref(), store::validated(root)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        ensure!(current(&tx, bundle, revision)?, "stale title index");
-        for h in &keys {
-            let mut rows = stmt.query(params![bundle, h, folder, upper])?;
-            while let Some(r) = rows.next()? {
-                count += 1;
-                if !contains_phrase(&lower, r.get_ref(1)?.as_str()?) {
-                    continue;
+        store::remember(root);
+        let prefix = postings::PREFIXES[*slot];
+        let mut consider = |r: &rusqlite::Row<'_>, scan: bool| -> Result<bool> {
+            let title = r.get_ref(1)?.as_str()?;
+            if scan && !keys.contains(&key(title)) {
+                return Ok(false);
+            }
+            count += 1;
+            if !contains_phrase(lower, title) {
+                return Ok(false);
+            }
+            if found.is_some() {
+                if explain {
+                    eprintln!("sqlite focus: ambiguous checked={count}");
                 }
-                if found.is_some() {
-                    if explain {
-                        eprintln!("sqlite focus: ambiguous checked={count}");
-                    }
+                return Ok(true);
+            }
+            found = Some(format!("{prefix}:{}", r.get_ref(0)?.as_str()?));
+            Ok(false)
+        };
+        if small(&tx, bundle, folder)? {
+            if explain {
+                eprintln!("sqlite focus: bounded folder");
+            }
+            let mut stmt = tx.prepare_cached(
+                "SELECT path,json_extract(meta,'$.title') FROM docs_v2
+                 WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<?",
+            )?;
+            let mut rows = stmt.query(params![bundle, folder, upper])?;
+            while let Some(r) = rows.next()? {
+                if consider(r, true)? {
                     return Ok(None);
                 }
-                found = Some(format!("{prefix}:{}", r.get_ref(0)?.as_str()?));
+            }
+        } else {
+            ensure!(current(&tx, bundle, revision)?, "stale title index");
+            let mut stmt=tx.prepare_cached(
+                "SELECT d.path,json_extract(d.meta,'$.title') FROM title_keys_v1 k INDEXED BY title_lookup_v1
+                 CROSS JOIN docs_v2 d ON d.id=k.doc AND d.bundle=k.bundle
+                 WHERE k.bundle=?1 AND k.digest=?2 AND d.path>=?3 AND d.path<coalesce(?4,x'')"
+            )?;
+            for h in keys {
+                let mut rows = stmt.query(params![bundle, h, folder, upper])?;
+                while let Some(r) = rows.next()? {
+                    if consider(r, false)? {
+                        return Ok(None);
+                    }
+                }
             }
         }
     }

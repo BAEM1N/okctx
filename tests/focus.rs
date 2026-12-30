@@ -116,3 +116,27 @@ fn old_caches_deltas_collisions_and_ambiguous_phrases() {
     let long = format!("{} Rollback Verify", "Z".repeat(513));
     assert_eq!(compare(&p, &long, &args, "focus: scan")["kind"], "read");
 }
+
+#[test]
+fn small_folder_matches_without_indexing_siblings() {
+    let p = Project::new("small-no-backfill");
+    for i in 0..280 {
+        let dir = if i == 0 { "selected" } else { "other" };
+        p.put(&format!("docs/{dir}/{i}.md"), "# Release\n## Verify\nOne\n");
+    }
+    let args = ["--markdown", "docs", "--under", "project:selected/"];
+    let read = compare(&p, "Release Verify", &args, "bounded folder");
+    assert_eq!(read["id"], "project:selected/0.md");
+    let db = rusqlite::Connection::open(p.path("cache/search.sqlite3")).unwrap();
+    let count = || {
+        db.query_row("SELECT count(*) FROM title_keys_v1", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count(), 0);
+    let all = compare(&p, "Release Verify", &["--markdown", "docs"], "ambiguous");
+    assert_eq!(all["kind"], "search");
+    assert_eq!(count(), 280);
+    assert_eq!(read, compare(&p, "Release Verify", &args, "bounded folder"));
+}
