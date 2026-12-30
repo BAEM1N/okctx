@@ -35,7 +35,56 @@ impl<'a> Filter<'a> {
             contains: (!prefix).then_some(q),
         }
     }
+    fn packed(
+        &self,
+        r: &Request,
+        db: &Connection,
+        keys: &[(&str, i64)],
+    ) -> Result<Option<Vec<Value>>> {
+        let Some(needle) = self.contains else {
+            return Ok(None);
+        };
+        let max = r.limit.unwrap_or(5) as usize + 1;
+        let mut skip = r.offset;
+        let mut count = 0i64;
+        let mut out = Vec::new();
+        for &(scope, bundle) in keys {
+            if !path_index::scan(
+                db,
+                bundle,
+                &self.low,
+                self.high.as_deref(),
+                needle,
+                |path| {
+                    if r.count {
+                        count += 1;
+                    } else if skip > 0 {
+                        skip -= 1;
+                    } else {
+                        out.push(json!([format!("{scope}:{path}")]));
+                    }
+                    out.len() < max
+                },
+            )? {
+                return Ok(None);
+            }
+            if out.len() >= max {
+                break;
+            }
+        }
+        if r.count {
+            out.push(json!([count]))
+        }
+        Ok(Some(out))
+    }
     fn page(&self, r: &Request, db: &Connection, keys: &[(&str, i64)]) -> Result<Vec<Value>> {
+        ensure!(i64::try_from(r.offset).is_ok(), "offset too large");
+        if let Ok(Some(page)) = self.packed(r, db, keys) {
+            if r.explain {
+                eprintln!("sqlite paths: packed pages");
+            }
+            return Ok(page);
+        }
         // The index covers path, bundle and the live-document predicate.
         // The count query requests no path rows. The other query stops after
         // one extra ID, even when a folder has millions of matches.

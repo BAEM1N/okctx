@@ -211,13 +211,21 @@ fn cached(tx: &Connection, bundle: i64, revision: i64) -> Result<Option<(usize, 
     Ok(info)
 }
 
-fn report(label: &str, revision: i64, docs: usize, terms: usize, bytes: usize) -> Value {
-    json!({"kind":"prepared","scope":label,"revision":revision,"documents":docs,"terms":terms,"posting_bytes":bytes})
+fn report(
+    label: &str,
+    revision: i64,
+    docs: usize,
+    terms: usize,
+    bytes: usize,
+    paths: path_index::Stats,
+) -> Value {
+    json!({"kind":"prepared","scope":label,"revision":revision,"documents":docs,"terms":terms,"posting_bytes":bytes,"path_pages":paths.pages,"path_bytes":paths.bytes})
 }
 
 pub(crate) fn warm(root: &Path, cache: &Path, format: Format, label: &str) -> Result<Value> {
     let (mut db, bundle) = catalog::bundle_requested(root, cache, false, false, format, true)?;
     titles::prepare(&mut db, bundle)?;
+    let (prepared_at, paths) = path_index::prepare(&mut db, bundle)?;
     db.execute_batch(SCHEMA)?;
     let tx = db.transaction()?;
     let revision: i64 = tx.query_row(
@@ -225,8 +233,12 @@ pub(crate) fn warm(root: &Path, cache: &Path, format: Format, label: &str) -> Re
         [bundle],
         |r| r.get(0),
     )?;
+    ensure!(
+        prepared_at == revision,
+        "index changed during preparation, rerun with --warm"
+    );
     if let Some((docs, terms, bytes)) = cached(&tx, bundle, revision)? {
-        return Ok(report(label, revision, docs, terms, bytes));
+        return Ok(report(label, revision, docs, terms, bytes, paths));
     }
     let snapshot = Snapshot::read(&tx, root, bundle, revision, "")?;
     let docs = snapshot.docs.len();
@@ -259,7 +271,7 @@ pub(crate) fn warm(root: &Path, cache: &Path, format: Format, label: &str) -> Re
         params![bundle, revision, data.len() as i64, bytes as i64],
     )?;
     tx.commit()?;
-    Ok(report(label, revision, docs, data.len(), bytes))
+    Ok(report(label, revision, docs, data.len(), bytes, paths))
 }
 
 #[cfg(test)]

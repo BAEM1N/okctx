@@ -23,7 +23,7 @@ pub struct Args {
     /// Check timestamps and sizes once, then exit
     #[arg(long)]
     once: bool,
-    /// Prepare title keys and up to 4 MiB of frequent BM25 postings. Use with --once.
+    /// Prepare path pages, title keys and up to 4 MiB of frequent BM25 postings. Use with --once.
     #[arg(long, requires = "once")]
     warm: bool,
     #[arg(long, value_enum, default_value = "project")]

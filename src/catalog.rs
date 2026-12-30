@@ -323,6 +323,16 @@ fn apply(
 ) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let dirty = !changes.is_empty() || !deleted.is_empty();
+    let paths = path_index::Changes::begin(
+        &tx,
+        bundle,
+        revision,
+        changes.len() + deleted.len(),
+        changes
+            .iter()
+            .map(|c| (c.path.as_str(), c.meta.is_some()))
+            .chain(deleted.iter().map(|p| (p.as_str(), false))),
+    )?;
     ensure!(tx.execute("UPDATE bundles_v2 SET checked=CASE WHEN ? THEN unixepoch() ELSE checked END, revision=revision+? WHERE id=? AND revision=?",params![full,dirty,bundle,revision])?==1,"concurrent index change");
     // On a new cache, stream postings into a sequential staging table.
     // Build each B-tree in key order. Updates never drop an existing index.
@@ -425,6 +435,9 @@ fn apply(
             "INSERT OR REPLACE INTO lengths_v1 VALUES(?,?,?)",
             params![bundle, rev, packed],
         )?;
+    }
+    if let Some(update) = paths {
+        update.finish(&tx, bundle, rev)?;
     }
     tx.commit()?;
     Ok(())

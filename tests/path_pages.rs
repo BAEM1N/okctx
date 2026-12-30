@@ -1,0 +1,182 @@
+#[allow(dead_code)]
+mod common;
+use common::Project;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::fs;
+
+fn search(p: &Project, needle: &str, args: &[&str]) -> (Value, bool) {
+    let mut a = vec![
+        "context",
+        needle,
+        "--via",
+        "path",
+        "--explain",
+        "--budget",
+        "4096",
+    ];
+    a.extend(args);
+    let out = p.run(&a);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{err}");
+    (
+        serde_json::from_slice(&out.stdout).unwrap(),
+        err.contains("packed pages"),
+    )
+}
+
+const NOTE: &str = "---\ntype: Topic\n---\n# A\n";
+
+fn pages(db: &Connection) -> Vec<String> {
+    db.prepare("SELECT hex(stamp) FROM path_chunks_v1 ORDER BY tail")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn incremental_pages_are_exact_across_boundaries_and_visibility_changes() {
+    let p = Project::new("chunks");
+    let path = |i: usize| {
+        format!("okf/ops/배포_{i:05}_literal%_some_long_path_and_release_notes_release.md")
+    };
+    for i in (0..1650).rev() {
+        p.put(&path(i), NOTE);
+    }
+    p.put("okf/ops/ops/배포.md", NOTE);
+    p.put("okf/team/배포.md", NOTE);
+    let once = || p.json(&["watch", "--once"]);
+    let warm = || p.json(&["watch", "--once", "--warm"]);
+    let queries: [(&str, &[&str]); 8] = [
+        ("배포", &["--offset", "493", "--limit", "35"]),
+        ("ops/", &["--under", "project:ops"]),
+        ("_00", &["--under", "project:ops", "--count"]),
+        (
+            "literal%",
+            &[
+                "--under",
+                "project:ops",
+                "--offset",
+                "1640",
+                "--limit",
+                "25",
+            ],
+        ),
+        ("release", &["--count"]),
+        ("배포", &["--under", "project:team"]),
+        ("not-here", &[]),
+        ("포_01", &["--count"]),
+    ];
+    let before = queries.map(|(q, a)| search(&p, q, a));
+    assert!(before.iter().all(|v| !v.1));
+    assert_eq!(before[1].0["rows"], json!([["project:ops/ops/배포.md"]]));
+    assert_eq!(before[4].0["rows"], json!([[1650]]));
+    let prepared = warm();
+    let db = Connection::open(p.path("cache/search.sqlite3")).unwrap();
+    let initial = pages(&db);
+    assert!(initial.len() >= 3);
+    assert_eq!(prepared["path_pages"], initial.len());
+    for ((q, a), (old, _)) in queries.into_iter().zip(&before) {
+        assert_eq!(search(&p, q, a), (old.clone(), true), "{q} {a:?}");
+    }
+    p.put(&path(1), &(NOTE.to_owned() + "Updated\n"));
+    once();
+    assert_eq!(initial, pages(&db));
+    p.put(&path(2), "# Not a concept\n");
+    once();
+    let edited = pages(&db);
+    assert_eq!(initial.len(), edited.len());
+    assert_eq!(initial[1..], edited[1..]);
+    assert_ne!(initial[0], edited[0]);
+    assert_eq!(
+        search(&p, "00002", &[]),
+        (json!({"kind":"path","rows":[]}), true)
+    );
+    let ends = db
+        .prepare("SELECT tail FROM path_chunks_v1 ORDER BY tail")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    for key in &ends {
+        fs::remove_file(p.path("okf").join(key)).unwrap();
+    }
+    fs::rename(p.path(path(40)), p.path("okf/ZZ-top.md")).unwrap();
+    p.put("okf/zz-last.md", NOTE);
+    p.put("okf/AA-first.md", NOTE);
+    p.put(&path(2), NOTE);
+    once();
+    let n = 1652 - ends.len() + 2;
+    assert_eq!(
+        search(&p, ".md", &["--count"]),
+        (json!({"kind":"count","rows":[[n]]}), true)
+    );
+    assert_eq!(
+        search(&p, "zz-last", &[]).0["rows"],
+        json!([["project:zz-last.md"]])
+    );
+    assert_eq!(search(&p, "00040", &[]).0["rows"], json!([]));
+    // Compare all keys to an independent query over the covering B-tree.
+    let packed: Vec<u8> = db
+        .prepare("SELECT data FROM path_chunks_v1 ORDER BY tail")
+        .unwrap()
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+        .concat();
+    let expected = db
+        .prepare("SELECT path FROM docs_v2 WHERE meta IS NOT NULL ORDER BY path")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+        .join("\0")
+        + "\0";
+    assert_eq!(packed, expected.as_bytes());
+    db.execute(
+        "UPDATE path_chunks_v1 SET data=x'00' WHERE tail=(SELECT min(tail) FROM path_chunks_v1)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        search(&p, ".md", &["--count"]),
+        (json!({"kind":"count","rows":[[n]]}), false)
+    );
+    warm();
+    assert!(search(&p, ".md", &["--count"]).1);
+}
+
+#[test]
+fn fall_back_as_a_unit_when_a_scope_lacks_pages_and_cross_the_threshold() {
+    let p = Project::new("chunks-mixed");
+    for i in 0..1023 {
+        p.put(&format!("okf/test/{i:04}.md"), NOTE);
+    }
+    let prep = || p.json(&["watch", "--once", "--warm"]);
+    let check = || p.json(&["watch", "--once"]);
+    assert_eq!(prep()["path_pages"], 0);
+    assert!(!search(&p, ".md", &["--count"]).1);
+    p.put("okf/test/1023.md", NOTE);
+    check();
+    assert_eq!(
+        search(&p, ".md", &["--count"]),
+        (json!({"kind":"count","rows":[[1024]]}), true)
+    );
+    p.put("user/test/suffix.md", NOTE);
+    let result = search(&p, ".md", &["--offset", "1023", "--limit", "2"]);
+    assert!(!result.1);
+    assert_eq!(
+        result.0["rows"],
+        json!([["project:test/1023.md"], ["global:test/suffix.md"]])
+    );
+    assert_eq!(search(&p, ".md", &["--count"]).0["rows"], json!([[1025]]));
+    fs::remove_file(p.path("okf/test/0001.md")).unwrap();
+    check();
+    assert!(!search(&p, ".md", &["--scope", "project", "--count"]).1);
+    assert_eq!(prep()["path_pages"], 0);
+}
