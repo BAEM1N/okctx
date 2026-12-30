@@ -78,6 +78,40 @@ fn incremental_pages_are_exact_across_boundaries_and_visibility_changes() {
     let initial = pages(&db);
     assert!(initial.len() >= 3);
     assert_eq!(prepared["path_pages"], initial.len());
+    let prefix = |q: &str, expected: usize, fast: bool| {
+        let response = p.run(&["find", q, "--prefix", "--count", "--explain"]);
+        let log = String::from_utf8(response.stderr).unwrap();
+        assert!(response.status.success(), "{log}");
+        let result: Value = serde_json::from_slice(&response.stdout).unwrap();
+        assert_eq!(result, json!({"kind":"count","rows":[[expected]]}), "{q}");
+        if fast {
+            assert!(log.contains("counted interior pages"), "{log}")
+        }
+    };
+    prefix("ops/", 1651, true);
+    prefix("ops/배포_", 1650, true);
+    prefix("ops/배포_00", 1000, false);
+    prefix("ops/배포_01", 650, false);
+    prefix("ops/배포_01649", 1, false);
+    prefix("ops/배포_01650", 0, false);
+    prefix("team/", 1, false);
+    prefix("마지막", 0, false);
+    let nearby = p.run(&["find", "배포", "--under", "project:team", "--explain"]);
+    assert!(
+        String::from_utf8(nearby.stderr)
+            .unwrap()
+            .contains("bounded range checked=1")
+    );
+    let early = p.run(&["find", "ops", "--limit", "3", "--offset", "2", "--explain"]);
+    assert!(
+        String::from_utf8(early.stderr)
+            .unwrap()
+            .contains("bounded range checked=6")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&early.stdout).unwrap()["next"],
+        5
+    );
     let status = p.json(&["watch", "--status"]);
     assert_eq!(status["documents"], 1652);
     assert_eq!(status["path_pages"], initial.len());
@@ -120,6 +154,7 @@ fn incremental_pages_are_exact_across_boundaries_and_visibility_changes() {
         search(&p, "release", &["--count"]),
         (before[4].0.clone(), true)
     );
+    prefix("ops/", 1651, false);
     db.execute("DROP TABLE path_masks_v1", []).unwrap();
     assert_eq!(
         search(&p, "release", &["--count"]),
@@ -133,7 +168,11 @@ fn incremental_pages_are_exact_across_boundaries_and_visibility_changes() {
         initial.len() as i64
     );
     for ((q, a), (old, _)) in queries.into_iter().zip(&before) {
-        assert_eq!(search(&p, q, a), (old.clone(), true), "{q} {a:?}");
+        assert_eq!(
+            search(&p, q, a),
+            (old.clone(), !a.contains(&"project:team")),
+            "{q} {a:?}"
+        );
     }
     p.put(&path(1), &(NOTE.to_owned() + "Updated\n"));
     once();

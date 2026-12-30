@@ -98,6 +98,59 @@ impl<'a> Filter<'a> {
             contains: (!prefix).then_some(q),
         }
     }
+    // For a small folder or a short literal whose first few matches are
+    // nearby, a single bounded B-tree read can finish the entire request.
+    // A lookahead row distinguishes an exhausted range from a partial one.
+    fn nearby(
+        &self,
+        r: &Request,
+        db: &Connection,
+        keys: &[(&str, i64)],
+    ) -> Result<Option<Vec<Value>>> {
+        const PROBE: usize = 64;
+        let (Some(needle), &[(scope, bundle)]) = (self.contains, keys) else {
+            return Ok(None);
+        };
+        let max = r.limit.unwrap_or(5) as usize + 1;
+        if self.low.is_empty()
+            && (needle.len() > 4 || r.count || max.saturating_add(r.offset) > PROBE)
+        {
+            return Ok(None);
+        }
+        let mut stmt=db.prepare_cached("SELECT path FROM docs_v2 INDEXED BY docs_path_lengths
+            WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<coalesce(?,x'') ORDER BY path LIMIT ?")?;
+        let mut rows = stmt.query(params![bundle, self.low, self.high, (PROBE + 1) as i64])?;
+        let mut out = Vec::new();
+        let (mut seen, mut found) = (0, 0usize);
+        while let Some(row) = rows.next()? {
+            if seen == PROBE {
+                return Ok(None);
+            }
+            seen += 1;
+            let path = row.get_ref(0)?.as_str()?;
+            let relative = path
+                .strip_prefix(self.low.as_str())
+                .context("path outside folder")?;
+            if !relative.contains(needle) {
+                continue;
+            }
+            found += 1;
+            if !r.count && found > r.offset {
+                out.push(json!([format!("{scope}:{path}")]));
+                if out.len() == max {
+                    break;
+                }
+            }
+        }
+        if r.count {
+            out.push(json!([found]));
+        }
+        if r.explain {
+            eprintln!("sqlite paths: bounded range checked={seen}");
+        }
+        Ok(Some(out))
+    }
+
     fn packed(
         &self,
         r: &Request,
@@ -155,6 +208,9 @@ impl<'a> Filter<'a> {
     }
     fn page(&self, r: &Request, db: &Connection, keys: &[(&str, i64)]) -> Result<Vec<Value>> {
         ensure!(i64::try_from(r.offset).is_ok(), "offset too large");
+        if let Some(page) = self.nearby(r, db, keys)? {
+            return Ok(page);
+        }
         if let Ok(Some(page)) = self.packed(r, db, keys) {
             return Ok(page);
         }
@@ -165,6 +221,15 @@ impl<'a> Filter<'a> {
          WHERE bundle=?1 AND meta IS NOT NULL AND path>=?2 AND path<coalesce(?3,x'')
          AND (?4 IS NULL OR instr(CASE WHEN ?2='' THEN path ELSE substr(path,length(?2)+1) END,?4)>0)";
         let count = |id: i64| -> Result<i64> {
+            if self.contains.is_none()
+                && let Ok(Some(n)) =
+                    path_index::prefix_count(db, id, &self.low, self.high.as_deref())
+            {
+                if r.explain {
+                    eprintln!("sqlite paths: counted interior pages");
+                }
+                return Ok(n);
+            }
             Ok(db
                 .prepare_cached(&format!("SELECT count(*){COND}"))?
                 .query_row(params![id, self.low, self.high, self.contains], |row| {

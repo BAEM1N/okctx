@@ -248,6 +248,64 @@ fn visit(
     Ok(true)
 }
 
+// The first and last pages in a prefix range can be partial. Count those
+// two edges in the covering B-tree, and add the validated cardinality of
+// each fully enclosed page. The same snapshot protects both projections.
+pub(crate) fn prefix_count(
+    db: &Connection,
+    bundle: i64,
+    low: &str,
+    high: Option<&str>,
+) -> Result<Option<i64>> {
+    let revision = db
+        .prepare_cached("SELECT revision FROM bundles_v2 WHERE id=?")?
+        .query_row([bundle], |r| r.get(0))?;
+    let Some(stats) = current(db, bundle, revision)? else {
+        return Ok(None);
+    };
+    if stats.pages < 2 {
+        return Ok(None);
+    }
+    let mut headers = db.prepare_cached(
+        "SELECT p.tail,p.stamp,m.bits FROM path_chunks_v1 p
+         LEFT JOIN path_masks_v1 m ON p.bundle=m.bundle AND p.tail=m.tail
+         WHERE p.bundle=?1 AND p.tail>=?2 AND p.tail<coalesce(?3,x'') ORDER BY p.tail",
+    )?;
+    let mut rows = headers.query(params![bundle, low, high])?;
+    let Some(first) = rows.next()? else {
+        return Ok(None);
+    };
+    let first = first.get_ref(0)?.as_str()?;
+    let mut count: i64 = db
+        .prepare_cached(
+            "SELECT count(*) FROM docs_v2 INDEXED BY docs_path_lengths
+        WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<=?",
+        )?
+        .query_row(params![bundle, low, first], |r| r.get(0))?;
+    let mut last = first.to_owned();
+    while let Some(row) = rows.next()? {
+        let tag = row.get_ref(1)?.as_blob()?;
+        let Some(n) = row
+            .get_ref(2)?
+            .as_blob()
+            .ok()
+            .and_then(|bits| filter::cardinality(tag, bits))
+        else {
+            return Ok(None);
+        };
+        count = count.checked_add(n).context("too many paths")?;
+        last.clear();
+        last.push_str(row.get_ref(0)?.as_str()?);
+    }
+    let end: i64 = db
+        .prepare_cached(
+            "SELECT count(*) FROM docs_v2 INDEXED BY docs_path_lengths
+       WHERE bundle=? AND meta IS NOT NULL AND path>? AND path<coalesce(?,x'')",
+        )?
+        .query_row(params![bundle, last, high], |r| r.get(0))?;
+    Ok(count.checked_add(end))
+}
+
 // A count has no projected path. For a bundle root, walk matched byte
 // offsets and skip duplicate matches without decoding or allocating IDs.
 fn tally(data: &[u8], finder: &Finder<'_>) -> Result<i64> {
