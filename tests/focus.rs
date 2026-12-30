@@ -75,9 +75,11 @@ fn old_caches_deltas_collisions_and_ambiguous_phrases() {
     refresh();
     let db = rusqlite::Connection::open(p.path("cache/search.sqlite3")).unwrap();
     let count = || {
-        db.query_row("SELECT COUNT(*) FROM title_keys_v1", [], |r| {
-            r.get::<_, i64>(0)
-        })
+        db.query_row(
+            "SELECT coalesce(SUM(length(data))/16,0) FROM title_pages_v2",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
         .unwrap()
     };
     assert_eq!(count(), 0);
@@ -85,9 +87,30 @@ fn old_caches_deltas_collisions_and_ambiguous_phrases() {
     let read = compare(&p, "Release Verify", &args, "checked=1");
     assert_eq!(count(), 2);
     // A colliding candidate is never accepted without checking the title.
-    db.execute("UPDATE title_keys_v1 SET digest=(SELECT k.digest FROM title_keys_v1 k JOIN docs_v2 d ON k.doc=d.id WHERE d.path='ops/release.md')",[]).unwrap();
+    let (old,other)=db.query_row("SELECT a.id,b.id FROM docs_v2 a,docs_v2 b WHERE a.path='ops/release.md' AND b.path='other.md'",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap();
+    let mut stmt = db.prepare("SELECT part,data FROM title_pages_v2").unwrap();
+    let mut pages = stmt.query([]).unwrap();
+    let mut collision = None;
+    while let Some(row) = pages.next().unwrap() {
+        let part: i64 = row.get(0).unwrap();
+        let mut data: Vec<u8> = row.get(1).unwrap();
+        if let Some(pair) = data.chunks_exact(16).find(|s| s[8..] == old.to_le_bytes()) {
+            let digest = pair[..8].to_vec();
+            data.extend(digest);
+            data.extend(other.to_le_bytes());
+            collision = Some((part, data));
+        }
+    }
+    drop(pages);
+    drop(stmt);
+    let (part, bytes) = collision.unwrap();
+    db.execute(
+        "UPDATE title_pages_v2 SET data=? WHERE part=?",
+        rusqlite::params![bytes, part],
+    )
+    .unwrap();
     assert_eq!(compare(&p, "Release Verify", &args, "checked=2"), read);
-    db.execute("UPDATE title_revisions_v1 SET revision=-1", [])
+    db.execute("UPDATE title_revisions_v2 SET revision=-1", [])
         .unwrap();
     assert_eq!(compare(&p, "Release Verify", &args, "checked=1"), read);
     p.put("docs/old.md", doc);
@@ -129,9 +152,11 @@ fn small_folder_matches_without_indexing_siblings() {
     assert_eq!(read["id"], "project:selected/0.md");
     let db = rusqlite::Connection::open(p.path("cache/search.sqlite3")).unwrap();
     let count = || {
-        db.query_row("SELECT count(*) FROM title_keys_v1", [], |r| {
-            r.get::<_, i64>(0)
-        })
+        db.query_row(
+            "SELECT coalesce(SUM(length(data))/16,0) FROM title_pages_v2",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
         .unwrap()
     };
     assert_eq!(count(), 0);

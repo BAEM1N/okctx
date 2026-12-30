@@ -547,17 +547,13 @@ fn score_shortlist(
                 counts.push((word.as_str(), matches.len()));
             }
             if bundles.len() == 1
-                && matches.len() >= (size / 32).max(4096)
+                && matches.len() >= (size / 32).max(256)
+                && store::streaming()
                 && word.len() <= 64
                 && (bundles[0].1.frequencies.len() < 256
                     || bundles[0].1.frequencies.contains_key(word))
             {
-                remember_list(
-                    &mut bundles[0].1.frequencies,
-                    word,
-                    &matches,
-                    size >= 50_000 && store::streaming(),
-                );
+                remember_list(&mut bundles[0].1.frequencies, word, &matches, true);
             }
             let factor = rank::weight_factor(n, matches.len() as f32);
             for &(idx, i, f) in &matches {

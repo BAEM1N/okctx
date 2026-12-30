@@ -339,17 +339,8 @@ fn apply(
         )?;
     }
     {
-        let mut titles = if dirty && titles::current(&tx, bundle, revision)? {
-            // Deletions follow the document's foreign key. New keys and the
-            // revision marker become visible with the same commit as BM25.
-            tx.execute(
-                "UPDATE title_revisions_v1 SET revision=revision+1 WHERE bundle=?",
-                [bundle],
-            )?;
-            Some(tx.prepare("INSERT INTO title_keys_v1(doc,bundle,digest) VALUES(?,?,?)")?)
-        } else {
-            None
-        };
+        let mut titles =
+            titles::Update::begin(&tx, bundle, revision, changes.len() + deleted.len())?;
         let mut del = tx.prepare("DELETE FROM docs_v2 WHERE bundle=? AND path=?")?;
         let mut put =
             tx.prepare("INSERT INTO docs_v2(bundle,path,mtime,size,meta,len) VALUES(?,?,?,?,?,?)")?;
@@ -359,6 +350,9 @@ fn apply(
             "INSERT INTO terms_v2(bundle,term,doc,tf) VALUES(?,?,?,?)"
         })?;
         for path in deleted {
+            if let Some(t) = &mut titles {
+                t.remove(&path)?;
+            }
             del.execute(params![bundle, path])?;
         }
         for change in changes {
@@ -380,6 +374,9 @@ fn apply(
                 (None, 0)
             };
             if !bulk {
+                if let Some(t) = &mut titles {
+                    t.remove(&change.path)?;
+                }
                 del.execute(params![bundle, change.path])?;
             }
             let id = put.insert(params![
@@ -390,12 +387,15 @@ fn apply(
                 meta,
                 len as i64
             ])?;
-            if let (Some(stmt), Some(digest)) = (&mut titles, digest) {
-                stmt.execute(params![id, bundle, digest])?;
+            if let (Some(index), Some(digest)) = (&mut titles, digest) {
+                index.insert(id, digest)?;
             }
             for (word, f) in tf {
                 term.execute(params![bundle, word, id, f])?;
             }
+        }
+        if let Some(index) = titles {
+            index.finish()?;
         }
     }
     if bulk {
@@ -437,6 +437,16 @@ pub(crate) fn bundle_index(
     refresh: bool,
     format: Format,
 ) -> Result<(store::Database, i64)> {
+    bundle_requested(root, cache, cached, refresh, format, false)
+}
+pub(crate) fn bundle_requested(
+    root: &Path,
+    cache: &Path,
+    cached: bool,
+    refresh: bool,
+    format: Format,
+    titles: bool,
+) -> Result<(store::Database, i64)> {
     let mut db = store::open(cache)?;
     let key_bytes = format.key(root);
     let key = key_bytes.as_ref();
@@ -460,6 +470,12 @@ pub(crate) fn bundle_index(
         db.execute("INSERT OR IGNORE INTO bundles_v2(root) VALUES(?)", [key])?;
         state(&db)?.context("missing bundle")?
     };
+    // An empty bundle can build the optional title index as metadata is
+    // parsed for the first time, without a second full table scan.
+    if titles && revision == 0 {
+        db.execute("INSERT OR IGNORE INTO title_revisions_v2(bundle,revision) SELECT id,revision FROM bundles_v2
+            WHERE id=?1 AND revision=0 AND NOT EXISTS(SELECT 1 FROM docs_v2 WHERE bundle=?1)",[bundle])?;
+    }
     if refresh || !cached || (!(0..60).contains(&age) && !store::validated(root)) {
         update(&mut db, root, bundle, revision, refresh, format)?;
     }

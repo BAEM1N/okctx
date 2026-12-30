@@ -53,17 +53,167 @@ fn probes(lower: &str) -> Result<BTreeSet<i64>> {
 
 pub(crate) fn current(db: &Connection, bundle: i64, revision: i64) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM title_revisions_v1 WHERE bundle=? AND revision=?)",
+        "SELECT EXISTS(SELECT 1 FROM title_revisions_v2 WHERE bundle=? AND revision=?)",
         params![bundle, revision],
         |r| r.get(0),
     )?)
 }
 
-// Existing catalogs (also those maintained by an older binary) are filled
-// once, on demand. No body reads, and no new rows for users of plain BM25.
+// Cache compact 16-byte (digest, document) pairs in small hash partitions.
+// A cold fill writes a few sequential pages rather than two B-trees per
+// document. A watcher edit only rewrites the affected partitions.
+const PARTS: i64 = 1024;
+const PAIR: usize = 16;
+const BUFFER: usize = 2 * 1024 * 1024;
+
+struct Pages<'a> {
+    tx: &'a Connection,
+    bundle: i64,
+    pages: BTreeMap<i64, Vec<u8>>,
+    buffered: usize,
+    append: bool,
+}
+impl<'a> Pages<'a> {
+    fn new(tx: &'a Connection, bundle: i64, append: bool) -> Self {
+        Self {
+            tx,
+            bundle,
+            pages: BTreeMap::new(),
+            buffered: 0,
+            append,
+        }
+    }
+    fn page(&mut self, digest: i64) -> Result<&mut Vec<u8>> {
+        use rusqlite::OptionalExtension;
+        use std::collections::btree_map::Entry;
+        let part = digest & (PARTS - 1);
+        if self.buffered >= BUFFER && (self.append || !self.pages.contains_key(&part)) {
+            self.flush()?;
+        }
+        Ok(match self.pages.entry(part) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(v) => {
+                let bytes: Vec<u8> = if self.append {
+                    Vec::new()
+                } else {
+                    self.tx
+                        .prepare_cached(
+                            "SELECT data FROM title_pages_v2 WHERE bundle=? AND part=?",
+                        )?
+                        .query_row(params![self.bundle, part], |r| r.get(0))
+                        .optional()?
+                        .unwrap_or_default()
+                };
+                ensure!(bytes.len() % PAIR == 0, "invalid title partition");
+                self.buffered += bytes.len();
+                v.insert(bytes)
+            }
+        })
+    }
+    fn add(&mut self, doc: i64, digest: i64) -> Result<()> {
+        let page = self.page(digest)?;
+        page.extend_from_slice(&digest.to_le_bytes());
+        page.extend_from_slice(&doc.to_le_bytes());
+        self.buffered += PAIR;
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<()> {
+        let mut put = self.tx.prepare_cached(if self.append {
+            "INSERT INTO title_pages_v2(bundle,part,data) VALUES(?,?,?) ON CONFLICT(bundle,part)
+             DO UPDATE SET data=CAST(data||excluded.data AS BLOB)"
+        } else {
+            "INSERT OR REPLACE INTO title_pages_v2(bundle,part,data) VALUES(?,?,?)"
+        })?;
+        for (part, data) in std::mem::take(&mut self.pages) {
+            put.execute(params![self.bundle, part, data])?;
+        }
+        self.buffered = 0;
+        Ok(())
+    }
+}
+
+fn refill(tx: &Connection, bundle: i64) -> Result<()> {
+    tx.execute("DELETE FROM title_pages_v2 WHERE bundle=?", [bundle])?;
+    let mut scan = tx.prepare(
+        "SELECT id,json_extract(meta,'$.title') FROM docs_v2 WHERE bundle=? AND meta IS NOT NULL",
+    )?;
+    let mut rows = scan.query([bundle])?;
+    let mut pages = Pages::new(tx, bundle, true);
+    while let Some(row) = rows.next()? {
+        pages.add(row.get(0)?, key(row.get_ref(1)?.as_str()?))?;
+    }
+    pages.flush()
+}
+
+pub(crate) struct Update<'a> {
+    pages: Pages<'a>,
+    empty: bool,
+    rebuild: bool,
+}
+impl<'a> Update<'a> {
+    pub(crate) fn begin(
+        tx: &'a Connection,
+        bundle: i64,
+        revision: i64,
+        edits: usize,
+    ) -> Result<Option<Self>> {
+        if edits == 0 || !current(tx, bundle, revision)? {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            pages: Pages::new(tx, bundle, revision == 0),
+            empty: revision == 0,
+            rebuild: revision != 0 && edits > 1024,
+        }))
+    }
+    pub(crate) fn remove(&mut self, path: &str) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        if self.empty || self.rebuild {
+            return Ok(());
+        }
+        let Some((doc,title))=self.pages.tx.prepare_cached("SELECT id,json_extract(meta,'$.title') FROM docs_v2 WHERE bundle=? AND path=? AND meta IS NOT NULL")?
+            .query_row(params![self.pages.bundle,path],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()? else{return Ok(());};
+        let page = self.pages.page(key(&title))?;
+        if let Some(i) = page
+            .chunks_exact(PAIR)
+            .position(|s| s[8..] == doc.to_le_bytes())
+        {
+            let last = page.len() - PAIR;
+            page.copy_within(last.., i * PAIR);
+            page.truncate(last);
+        } else {
+            // A damaged optional accelerator must not stop an ordinary edit.
+            self.rebuild = true;
+        }
+        Ok(())
+    }
+    pub(crate) fn insert(&mut self, doc: i64, digest: i64) -> Result<()> {
+        if !self.rebuild {
+            self.pages.add(doc, digest)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn finish(mut self) -> Result<()> {
+        let (tx, bundle) = (self.pages.tx, self.pages.bundle);
+        if self.rebuild {
+            drop(self.pages);
+            refill(tx, bundle)?;
+        } else {
+            self.pages.flush()?;
+        }
+        tx.execute(
+            "UPDATE title_revisions_v2 SET revision=revision+1 WHERE bundle=?",
+            [bundle],
+        )?;
+        Ok(())
+    }
+}
+
+// Existing catalogs are filled only on demand. A cache written by an
+// older binary has no current marker and is rebuilt from metadata.
 fn prepare(db: &mut Connection, bundle: i64) -> Result<()> {
     let ready = |db: &Connection| -> Result<bool> {
-        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM bundles_v2 b JOIN title_revisions_v1 r ON r.bundle=b.id AND r.revision=b.revision WHERE b.id=?)",[bundle],|r|r.get(0))?)
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM bundles_v2 b JOIN title_revisions_v2 r ON r.bundle=b.id AND r.revision=b.revision WHERE b.id=?)",[bundle],|r|r.get(0))?)
     };
     if ready(db)? {
         return Ok(());
@@ -72,38 +222,9 @@ fn prepare(db: &mut Connection, bundle: i64) -> Result<()> {
     if ready(&tx)? {
         return Ok(());
     }
-    tx.execute("DELETE FROM title_keys_v1 WHERE bundle=?", [bundle])?;
-    {
-        let mut scan=tx.prepare("SELECT id,json_extract(meta,'$.title') FROM docs_v2 WHERE bundle=? AND meta IS NOT NULL")?;
-        // One SQL statement per block, without keeping a second copy of all
-        // titles. The last partial block uses a single prepared row insert.
-        const BLOCK: usize = 128;
-        let values = std::iter::repeat_n("(?,?,?)", BLOCK)
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut bulk = tx.prepare(&format!(
-            "INSERT INTO title_keys_v1(doc,bundle,digest) VALUES {values}"
-        ))?;
-        let mut entries = Vec::with_capacity(3 * BLOCK);
-        let mut rows = scan.query([bundle])?;
-        while let Some(row) = rows.next()? {
-            entries.extend([
-                row.get::<_, i64>(0)?,
-                bundle,
-                key(row.get_ref(1)?.as_str()?),
-            ]);
-            if entries.len() == 3 * BLOCK {
-                bulk.execute(rusqlite::params_from_iter(&entries))?;
-                entries.clear();
-            }
-        }
-        let mut put = tx.prepare("INSERT INTO title_keys_v1(doc,bundle,digest) VALUES(?,?,?)")?;
-        for triple in entries.chunks_exact(3) {
-            put.execute(rusqlite::params_from_iter(triple))?;
-        }
-    }
+    refill(&tx, bundle)?;
     tx.execute(
-        "INSERT OR REPLACE INTO title_revisions_v1 SELECT id,revision FROM bundles_v2 WHERE id=?",
+        "INSERT OR REPLACE INTO title_revisions_v2 SELECT id,revision FROM bundles_v2 WHERE id=?",
         [bundle],
     )?;
     tx.commit()?;
@@ -148,8 +269,14 @@ fn reconcile(
     cached: bool,
 ) -> Result<()> {
     for (_, root) in roots {
-        let (mut db, bundle) =
-            catalog::bundle_index(root, selection.cache, cached, false, selection.format)?;
+        let (mut db, bundle) = catalog::bundle_requested(
+            root,
+            selection.cache,
+            cached,
+            false,
+            selection.format,
+            selection.folder().is_empty(),
+        )?;
         if !small(&db, bundle, selection.folder())? {
             prepare(&mut db, bundle)?;
         }
@@ -237,15 +364,28 @@ fn lookup(
             }
         } else {
             ensure!(current(&tx, bundle, revision)?, "stale title index");
-            let mut stmt=tx.prepare_cached(
-                "SELECT d.path,json_extract(d.meta,'$.title') FROM title_keys_v1 k INDEXED BY title_lookup_v1
-                 CROSS JOIN docs_v2 d ON d.id=k.doc AND d.bundle=k.bundle
-                 WHERE k.bundle=?1 AND k.digest=?2 AND d.path>=?3 AND d.path<coalesce(?4,x'')"
+            let mut page =
+                tx.prepare_cached("SELECT data FROM title_pages_v2 WHERE bundle=? AND part=?")?;
+            let mut document=tx.prepare_cached(
+                "SELECT path,json_extract(meta,'$.title') FROM docs_v2
+                 WHERE id=?1 AND bundle=?2 AND path>=?3 AND path<coalesce(?4,x'') AND meta IS NOT NULL"
             )?;
-            for h in keys {
-                let mut rows = stmt.query(params![bundle, h, folder, upper])?;
-                while let Some(r) = rows.next()? {
-                    if consider(r, false)? {
+            for &h in keys {
+                let mut rows = page.query(params![bundle, h & (PARTS - 1)])?;
+                let Some(row) = rows.next()? else {
+                    continue;
+                };
+                let data = row.get_ref(0)?.as_blob()?;
+                ensure!(data.len() % PAIR == 0, "invalid title partition");
+                for pair in data.chunks_exact(PAIR) {
+                    if pair[..8] != h.to_le_bytes() {
+                        continue;
+                    }
+                    let doc = i64::from_le_bytes(pair[8..].try_into()?);
+                    let mut selected = document.query(params![doc, bundle, folder, upper])?;
+                    if let Some(r) = selected.next()?
+                        && consider(r, false)?
+                    {
                         return Ok(None);
                     }
                 }
@@ -261,6 +401,26 @@ fn lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn appends_are_binary_and_keep_the_pair_boundaries() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE title_pages_v2(bundle INTEGER,part INTEGER,data BLOB,PRIMARY KEY(bundle,part)) WITHOUT ROWID;")?;
+        let mut pages = Pages::new(&db, 7, true);
+        for id in 0..=BUFFER / PAIR {
+            pages.add(id as i64, 0)?;
+        }
+        pages.flush()?;
+        let packed: Vec<u8> = db.query_row(
+            "SELECT data FROM title_pages_v2 WHERE bundle=7 AND part=0",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(packed.len(), BUFFER + PAIR);
+        for (idx, pair) in packed.chunks_exact(PAIR).enumerate() {
+            assert_eq!(pair[8..], (idx as i64).to_le_bytes());
+        }
+        Ok(())
+    }
     #[test]
     fn exact_titles_are_never_lost_to_candidate_generation() {
         for text in [
