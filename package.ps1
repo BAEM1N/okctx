@@ -63,7 +63,7 @@ try {
         Copy-Item "docs/$page.md","docs/$page-KO.md" -Destination "$stage/docs"
     }
     Copy-Item 'okf/index.md','okf/search.md','okf/release.md' "$stage/okf"
-    Copy-Item 'target/release/okctx.exe','install-models.ps1','install.ps1','README.md','README.ko.md','SETUP.md','INSTALL.md','RELATED.md','LICENSE','GUIDE.md','INSTALL.ko.md','SECURITY.md','CONTRIBUTING.md','THIRD_PARTY.md','target/RUST-NOTICES.txt' $stage
+    Copy-Item 'target/release/okctx.exe','install-models.ps1','install.ps1','README.md','README.ko.md','SETUP.md','INSTALL.md','RELATED.md','LICENSE','GUIDE.md','GUIDE.en.md','INSTALL.ko.md','SECURITY.md','CONTRIBUTING.md','THIRD_PARTY.md','target/RUST-NOTICES.txt' $stage
 
     Compress-Archive -Path "$stage/*" -DestinationPath target/okctx-win-x64.zip -Force
 } finally { Pop-Location }
