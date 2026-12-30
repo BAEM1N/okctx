@@ -3,7 +3,7 @@
 use super::*;
 use std::io::{self, BufRead, Read, Write};
 
-const MAX_LINE: u64 = 1_048_576;
+pub(super) const MAX_LINE: u64 = 1_048_576;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,6 +26,7 @@ enum Line {
 #[serde(deny_unknown_fields)]
 struct Turn {
     query: Option<String>,
+    literal: Option<bool>,
     id: Option<String>,
     view: Option<View>,
     section: Option<usize>,
@@ -45,6 +46,22 @@ fn decode(base: &Request, s: &str) -> Result<Request> {
         return Ok(r);
     }
     let turn: Turn = serde_json::from_str(s).context("invalid stream request")?;
+    apply(r, turn)
+}
+
+// An MCP tool cannot inspect provenance or ask for handoffs. Only the
+// documented local presentation options are available to the caller.
+pub(super) fn tool(base: &Request, arguments: Value) -> Result<Request> {
+    let fields = arguments.as_object().context("expected an object")?;
+    ensure!(fields.values().all(|v| !v.is_null()), "omit unused fields");
+    let turn: Turn = serde_json::from_value(arguments).context("invalid context arguments")?;
+    ensure!(
+        !matches!(turn.view, Some(View::Inspect | View::Handoffs)),
+        "view unavailable to tools"
+    );
+    apply(base.clone(), turn)
+}
+fn apply(mut r: Request, turn: Turn) -> Result<Request> {
     ensure!(
         r.section.is_none()
             && r.line.is_none()
@@ -96,9 +113,22 @@ fn decode(base: &Request, s: &str) -> Result<Request> {
                 );
                 r.under = Some(branch);
             }
+            if turn.literal == Some(true) {
+                ensure!(
+                    r.via == Via::Auto
+                        && !r.exact
+                        && !r.focus
+                        && !r.summary
+                        && r.evidence.is_none(),
+                    "literal needs automatic routing without passage or summary flags"
+                );
+                r.via = Via::Grep;
+                r.mode = None;
+            }
             r.query = q;
         }
         (None, Some(id)) => {
+            ensure!(turn.literal.is_none(), "literal requires query");
             ensure!(
                 turn.under.is_none(),
                 "under is for queries. Open an explicit folder ID instead"
@@ -175,7 +205,7 @@ pub(super) fn protocol() -> Value {
         "input":"One JSON string or object per line. Specify query or id, never both.",
         "max_line_bytes":MAX_LINE,
         "shared":["offset","limit","budget","cite"],
-        "query":["under"],
+        "query":["under","literal"],
         "id":["view","section","line","if_revision"],
         "document_views":["outline","summary","inspect","full"],
         "folder_views":["tree","handoffs"],
@@ -199,6 +229,53 @@ pub(super) fn run(
     );
     native::start_stream();
     let _session = store::stream(cache, r.stable_index);
+    frames(|line| {
+        let object = line.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{');
+        let req = (|| -> Result<Request> {
+            ensure!(
+                line.len() as u64 <= MAX_LINE,
+                "stream request exceeds 1 MiB"
+            );
+            decode(r, std::str::from_utf8(line)?)
+        })();
+        let invalid = req.is_err();
+        let cap = req.as_ref().map_or(r.budget, |q| q.budget);
+        let outcome = req.and_then(|q| one(q, home, local.to_owned(), global.to_owned(), cache));
+        match outcome {
+            Ok(v) => println!("{v}"),
+            Err(e) => {
+                eprintln!("stream query failed: {e}");
+                let mut reply = json!({"kind":"error"});
+                if object {
+                    let code = if invalid {
+                        "invalid"
+                    } else if e.is::<page::Changed>() {
+                        "stale"
+                    } else if e
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|v| v.kind() == io::ErrorKind::NotFound)
+                    {
+                        "missing"
+                    } else {
+                        "failed"
+                    };
+                    let detail = json!({"kind":"error","code":code});
+                    // A tokenizer might itself be unavailable. Use the same
+                    // compact error as string requests for tokenized sessions.
+                    if r.tokenizer.is_none() && detail.to_string().len() < cap as usize {
+                        reply = detail;
+                    }
+                }
+                println!("{reply}");
+            }
+        }
+        Ok(())
+    })
+}
+
+// Stdio transports share the same bounded input reader. Discard the rest of
+// an oversized line before returning one error so the next frame is aligned.
+pub(super) fn frames(mut handle: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let mut input = io::stdin().lock();
     let mut buffer = Vec::with_capacity(1024);
     loop {
@@ -216,42 +293,7 @@ pub(super) fn run(
         }
         let line = buffer.strip_suffix(b"\n").unwrap_or(&buffer);
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let object = line.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{');
-        let req = (|| -> Result<Request> {
-            ensure!(
-                line.len() as u64 <= MAX_LINE,
-                "stream request exceeds 1 MiB"
-            );
-            decode(r, std::str::from_utf8(line)?)
-        })();
-        let invalid = req.is_err();
-        let cap = req.as_ref().map_or(r.budget, |q| q.budget);
-        let outcome = req.and_then(|q| one(q, home, local.to_owned(), global.to_owned(), cache));
-        if let Err(e) = outcome {
-            eprintln!("stream query failed: {e}");
-            let mut reply = json!({"kind":"error"});
-            if object {
-                let code = if invalid {
-                    "invalid"
-                } else if e.is::<page::Changed>() {
-                    "stale"
-                } else if e
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|v| v.kind() == io::ErrorKind::NotFound)
-                {
-                    "missing"
-                } else {
-                    "failed"
-                };
-                let detail = json!({"kind":"error","code":code});
-                // A tokenizer might itself be unavailable. Use the same
-                // compact error as string requests for tokenized sessions.
-                if r.tokenizer.is_none() && detail.to_string().len() < cap as usize {
-                    reply = detail;
-                }
-            }
-            println!("{reply}");
-        }
+        handle(line)?;
         io::stdout().flush()?;
     }
     Ok(())

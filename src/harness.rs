@@ -1,10 +1,12 @@
 use super::*;
+pub(crate) mod mcp;
 mod page;
 mod stream;
 use clap::CommandFactory;
 use serde_json::{Value, json};
-#[derive(ValueEnum, Clone, Copy, PartialEq, Debug)]
+#[derive(ValueEnum, Clone, Copy, PartialEq, Debug, Default)]
 enum Via {
+    #[default]
     Auto,
     Skip,
     Tree,
@@ -24,7 +26,7 @@ enum Evidence {
     All,
 }
 
-#[derive(clap::Args, Clone)]
+#[derive(clap::Args, Clone, Default)]
 pub struct Request {
     /// Query, folder key, or scoped Markdown ID
     query: String,
@@ -251,19 +253,8 @@ fn route(q: &str) -> Via {
     Via::Search
 }
 
-fn emit(r: &Request, kind: &str, rows: Vec<Value>, text: Option<&str>) -> Result<()> {
-    emit_rows(r, kind, rows, text, None)
-}
-fn emit_rows(
-    r: &Request,
-    kind: &str,
-    rows: Vec<Value>,
-    text: Option<&str>,
-    total: Option<usize>,
-) -> Result<()> {
-    let (out, _) = pack_rows(r, kind, rows, text, total)?;
-    println!("{out}");
-    Ok(())
+fn packet(r: &Request, kind: &str, rows: Vec<Value>, text: Option<&str>) -> Result<Value> {
+    Ok(pack_rows(r, kind, rows, text, None)?.0)
 }
 
 // Return the size of the exact serialized line, including escaping, the
@@ -338,15 +329,21 @@ fn contains_phrase(query: &str, phrase: &str) -> bool {
     })
 }
 
-fn focus(r: &mut Request, local: &Path, global: &Path, id: &str, single: bool) -> Result<bool> {
+fn focus(
+    r: &mut Request,
+    local: &Path,
+    global: &Path,
+    id: &str,
+    single: bool,
+) -> Result<Option<Value>> {
     let path = document_as(local, global, id, r.format())?;
     let raw = fs::read_to_string(path)?;
     let Some((meta, body)) = r.format().parse(&raw, id.split_once(':').unwrap().1)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let query = r.query.trim().to_lowercase();
     if !single && !contains_phrase(&query, &meta.title) {
-        return Ok(false);
+        return Ok(None);
     }
     let title_lower = meta.title.to_lowercase();
     let hs = sections(body);
@@ -356,7 +353,7 @@ fn focus(r: &mut Request, local: &Path, global: &Path, id: &str, single: bool) -
     let selected = match (matched.next(), matched.next()) {
         (Some((i, _)), None) => i,
         (None, None) if hs.len() == 1 && (single || meta.title.to_lowercase() == query) => 0,
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
     let (start, level, _) = hs[selected];
     let end = hs[selected + 1..]
@@ -376,8 +373,7 @@ fn focus(r: &mut Request, local: &Path, global: &Path, id: &str, single: bool) -
     if r.cite {
         r.origin = Some(page::at(body, start, page::first_line(&raw, body)));
     }
-    emit(r, "read", vec![], Some(&body[start..end]))?;
-    Ok(true)
+    packet(r, "read", vec![], Some(&body[start..end])).map(Some)
 }
 
 impl Request {
@@ -399,6 +395,15 @@ pub fn run(
     global: PathBuf,
     cache: &Path,
 ) -> Result<()> {
+    prepare(&mut r, &mut local)?;
+    if !r.stream {
+        println!("{}", one(r, home, local, global, cache)?);
+        return Ok(());
+    }
+    stream::run(&r, home, &local, &global, cache)
+}
+
+fn prepare(r: &mut Request, local: &mut PathBuf) -> Result<()> {
     ensure!(
         !decision::cache_only() || r.evidence != Some(Evidence::Jev),
         "use --evidence gated with --decision-cache-only"
@@ -440,14 +445,17 @@ pub fn run(
         );
         r.routing.decision = Some(decision::Provider::Off);
         r.scope = Scope::Project;
-        local = dir.canonicalize()?;
+        *local = dir.canonicalize()?;
     }
-    if !r.stream {
-        return one(r, home, local, global, cache);
-    }
-    stream::run(&r, home, &local, &global, cache)
+    Ok(())
 }
-fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Path) -> Result<()> {
+fn one(
+    mut r: Request,
+    home: &Path,
+    local: PathBuf,
+    global: PathBuf,
+    cache: &Path,
+) -> Result<Value> {
     let q = r.query.trim();
     ensure!(!q.is_empty(), "empty query");
     let scoped = q.starts_with("project:") || q.starts_with("global:");
@@ -500,7 +508,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                 .parse(&raw, &q[q.find(':').unwrap() + 1..])?
                 .context("not a concept")?;
             if r.inspect {
-                return emit(
+                return packet(
                     &r,
                     "inspect",
                     lifecycle::inspect(&local, q, &raw, &meta, body)?,
@@ -511,10 +519,10 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                 if r.revision.is_some() {
                     r.origin = Some(page::first_line(&raw, body));
                 }
-                return emit(&r, "full", vec![], Some(body));
+                return packet(&r, "full", vec![], Some(body));
             }
             if r.summary {
-                return emit(
+                return packet(
                     &r,
                     "summary",
                     vec![summary(&Hit {
@@ -540,7 +548,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                 if i > 0 && hs.get(i).is_none_or(|h| span.end <= h.0) {
                     r.section = Some(i);
                 }
-                return emit(&r, "read", vec![], Some(&body[span]));
+                return packet(&r, "read", vec![], Some(&body[span]));
             }
             if let Some(n) = r.section {
                 let &(start, level, _) = hs.get(n.wrapping_sub(1)).context("invalid section")?;
@@ -551,9 +559,9 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                 if r.revision.is_some() {
                     r.origin = Some(page::at(body, start, page::first_line(&raw, body)));
                 }
-                return emit(&r, "read", vec![], Some(&body[start..end]));
+                return packet(&r, "read", vec![], Some(&body[start..end]));
             }
-            return emit(
+            return packet(
                 &r,
                 "outline",
                 hs.iter()
@@ -581,7 +589,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
         "--summary requires a search or document ID"
     );
     if via == Via::Skip {
-        return emit(&r, "skip", vec![], None);
+        return packet(&r, "skip", vec![], None);
     }
     if via == Via::Grep {
         let term = if r.via != Via::Auto {
@@ -608,7 +616,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                 on_miss: None,
             },
         )?;
-        return emit(
+        return packet(
             &r,
             "grep",
             rows.into_iter().map(|v| json!(v)).collect(),
@@ -729,7 +737,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                 .cmp(&a.meta.updated)
                 .then_with(|| a.id.cmp(&b.id))
         });
-        return emit(
+        return packet(
             &r,
             "handoffs",
             hits.into_iter()
@@ -755,9 +763,9 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             .filter(|h| contains_phrase(&lower, &h.meta.title));
         if let Some(hit) = matches.next()
             && matches.next().is_none()
-            && focus(&mut r, &local, &global, &hit.id, false)?
+            && let Some(out) = focus(&mut r, &local, &global, &hit.id, false)?
         {
-            return Ok(());
+            return Ok(out);
         }
     }
     let retry = r.semantic_on_miss.map(|_| settings.clone());
@@ -781,9 +789,9 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
         && single
         && r.offset == 0
         && let Some(hit) = found.first()
-        && focus(&mut r, &local, &global, &hit.id, true)?
+        && let Some(out) = focus(&mut r, &local, &global, &hit.id, true)?
     {
-        return Ok(());
+        return Ok(out);
     }
     emit_hits(&r, &found, &local, &global, cache, retry)
 }
@@ -990,7 +998,7 @@ fn browse(
     global: &Path,
     cache: &Path,
     branch: Option<&str>,
-) -> Result<()> {
+) -> Result<Value> {
     let v = tree::page(
         [local, global],
         r.scope,
@@ -1002,7 +1010,7 @@ fn browse(
     )?;
     emit_page(r, v)
 }
-fn emit_page(r: &Request, v: Value) -> Result<()> {
+fn emit_page(r: &Request, v: Value) -> Result<Value> {
     let rows = ["dirs", "docs"]
         .iter()
         .flat_map(|k| {
@@ -1013,7 +1021,7 @@ fn emit_page(r: &Request, v: Value) -> Result<()> {
                 .map(|(k, v)| json!([k, v]))
         })
         .collect();
-    emit(r, "tree", rows, None)
+    packet(r, "tree", rows, None)
 }
 fn semantic_retry(
     r: &Request,
@@ -1078,7 +1086,7 @@ fn emit_hits(
     global: &Path,
     cache: &Path,
     retry: Option<Settings>,
-) -> Result<()> {
+) -> Result<Value> {
     if found.is_empty()
         && let Some(cap) = r.grep_on_miss
     {
@@ -1100,7 +1108,7 @@ fn emit_hits(
             },
         )?;
         if !rows.is_empty() {
-            return emit(
+            return packet(
                 r,
                 "grep",
                 rows.into_iter().map(|v| json!(v)).collect(),
@@ -1181,7 +1189,7 @@ fn emit_hits(
             eprintln!("link body reuses={}", passages.reused);
         }
         let Some(at) = plan.on_yes else {
-            return emit_rows(r, "evidence", rows, None, Some(found.len()));
+            return Ok(pack_rows(r, "evidence", rows, None, Some(found.len()))?.0);
         };
         // Compare what would actually be delivered in each case. Do not
         // transmit a passage that cannot change the visible page.
@@ -1242,8 +1250,7 @@ fn emit_hits(
                 }
             }
         }
-        println!("{out}");
-        return Ok(());
+        return Ok(out);
     }
     let rows = found
         .iter()
@@ -1255,7 +1262,7 @@ fn emit_hits(
             }
         })
         .collect();
-    emit(r, if r.summary { "summary" } else { "search" }, rows, None)
+    packet(r, if r.summary { "summary" } else { "search" }, rows, None)
 }
 
 #[cfg(test)]

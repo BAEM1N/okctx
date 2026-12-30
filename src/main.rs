@@ -159,9 +159,10 @@ struct Cli {
     #[command(subcommand)]
     command: Cmd,
 }
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Default, ValueEnum)]
 enum Scope {
     Both,
+    #[default]
     Project,
     Global,
 }
@@ -169,6 +170,8 @@ enum Scope {
 enum Cmd {
     /// Route locally first and return one bounded JSON response
     Context(harness::Request),
+    /// Serve one bounded, read-only context tool over local MCP stdio
+    Mcp(harness::mcp::Args),
     /// Preview or maintain two agent instructions in this directory
     Connect(connect::Connect),
     /// Preview project entry documents or import missing concepts with --write
@@ -506,6 +509,7 @@ fn main() -> Result<()> {
         decision::wait_for_models();
     }
     if matches!(&cli.command,Cmd::Context(r) if r.markdown())
+        || matches!(&cli.command,Cmd::Mcp(r) if r.markdown.is_some())
         || matches!(
             &cli.command,
             Cmd::Grep {
@@ -541,6 +545,7 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| home.join(".okctx/cache"));
     match cli.command {
         Cmd::Context(r) => harness::run(r, &home, local, global, &cache)?,
+        Cmd::Mcp(r) => harness::mcp::run(r, &home, local, global, &cache)?,
         Cmd::Schema { context } => harness::schema(context)?,
         Cmd::Connect(args) => connect::run(args, &home)?,
         Cmd::Session(r) => lifecycle::session(r, local, global, &cache)?,
