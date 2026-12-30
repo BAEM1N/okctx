@@ -211,7 +211,7 @@ impl<'a> Update<'a> {
 
 // Existing catalogs are filled only on demand. A cache written by an
 // older binary has no current marker and is rebuilt from metadata.
-fn prepare(db: &mut Connection, bundle: i64) -> Result<()> {
+pub(crate) fn prepare(db: &mut Connection, bundle: i64) -> Result<()> {
     let ready = |db: &Connection| -> Result<bool> {
         Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM bundles_v2 b JOIN title_revisions_v2 r ON r.bundle=b.id AND r.revision=b.revision WHERE b.id=?)",[bundle],|r|r.get(0))?)
     };

@@ -23,6 +23,9 @@ pub struct Args {
     /// Check timestamps and sizes once, then exit
     #[arg(long)]
     once: bool,
+    /// Prepare title keys and up to 4 MiB of frequent BM25 postings. Use with --once.
+    #[arg(long, requires = "once")]
+    warm: bool,
     #[arg(long, value_enum, default_value = "project")]
     scope: Scope,
     /// Coalesce editor events in a bounded window
@@ -87,7 +90,11 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
     ensure!(!roots.is_empty(), "no existing bundles");
     if args.once {
         for (label, root) in &roots {
-            check(root, cache, label, "checked", format)?;
+            if args.warm {
+                println!("{}", postings::prepared::warm(root, cache, format, label)?);
+            } else {
+                check(root, cache, label, "checked", format)?;
+            }
         }
         return Ok(());
     }

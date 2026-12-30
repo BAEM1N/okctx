@@ -76,6 +76,7 @@ pub fn scores(
 // read transaction is active and returned only after all scores are cleared.
 // Errors discard the dirty table. Revisions from the watcher remain visible.
 pub(crate) struct Snapshot {
+    prepared: bool,
     root: PathBuf,
     folder: String,
     bundle: i64,
@@ -94,6 +95,7 @@ struct Document {
 // Retain only repeated, expensive posting lists in a foreground stream.
 // One entry is usually two bytes. Zero escapes preserve arbitrary ordinals
 // and f32 bits for sparse IDs, reordering, and uncommon term weights.
+pub(crate) mod prepared;
 const WINDOW_WORDS: usize = (4 * 1024 * 1024) / size_of::<u16>();
 
 struct Common {
@@ -289,6 +291,7 @@ impl Snapshot {
         }
         let ids = Positions::build(&docs, min, max);
         Ok(Self {
+            prepared: prepared::available(tx, folder, docs.len()),
             root: root.to_owned(),
             folder: folder.to_owned(),
             bundle,
@@ -503,6 +506,9 @@ fn score_shortlist(
             // for every term slows short queries and wide reranking pools.
             if single {
                 let b = &mut bundles[0].1;
+                if prepared::load(tx, b, word) && explain {
+                    eprintln!("sqlite bm25: prepared posting");
+                }
                 if let Some(list) = b.frequencies.get_mut(word) {
                     if pruning {
                         counts.push((word.as_str(), list.count));
