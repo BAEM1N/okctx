@@ -58,6 +58,155 @@ pub fn collect(
     Ok(hits)
 }
 
+// For a UTF-8 folder with its trailing slash, the first key outside the
+// range replaces '/' with '0'. This is a binary SQLite range, not a LIKE
+// pattern: %, _, case and non-ASCII names remain literal.
+pub(crate) fn upper(folder: &str) -> Option<String> {
+    folder.strip_suffix('/').map(|name| format!("{name}0"))
+}
+
+pub fn page(
+    roots: [&Path; 2],
+    scope: Scope,
+    under: Option<&str>,
+    cache: &Path,
+    refresh: bool,
+    format: Format,
+    window: (usize, usize),
+) -> Result<serde_json::Value> {
+    let base = under.map(branch).transpose()?;
+    let relative = base
+        .as_deref()
+        .and_then(|key| key.split_once(':'))
+        .map_or("", |v| v.1);
+    let mut bundles = vec![];
+    for (scope_name, root, skip) in [
+        ("global", roots[1], matches!(scope, Scope::Project)),
+        ("project", roots[0], matches!(scope, Scope::Global)),
+    ] {
+        if skip
+            || base
+                .as_ref()
+                .is_some_and(|b| !b.starts_with(&format!("{scope_name}:")))
+            || !root.try_exists()?
+        {
+            continue;
+        }
+        ensure!(root.is_dir(), "invalid bundle");
+        bundles.push((scope_name, root.canonicalize()?));
+    }
+    if bundles.is_empty() {
+        eprintln!("No bundle found. Run okctx paths.");
+        return show(vec![], under, window.0, window.1);
+    }
+    let indexed = || -> Result<serde_json::Value> {
+        // Validation may change the revision. Finish all writes before holding
+        // one read snapshot for directory counts and the selected titles.
+        let mut keys = vec![];
+        for (name, root) in &bundles {
+            let (_, bundle) = catalog::bundle_index(root, cache, !refresh, refresh, format)?;
+            keys.push((*name, bundle));
+        }
+        let mut db = store::open(cache)?;
+        let tx = db.transaction()?;
+        let out = page_in_snapshot(&tx, &keys, relative, window)?;
+        tx.commit()?;
+        Ok(out)
+    };
+    match indexed() {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            eprintln!("indexed tree unavailable ({e}), collecting entries");
+            let mut hits = vec![];
+            for (name, root) in bundles {
+                hits.extend(catalog::collect_as(
+                    &root, cache, !refresh, refresh, name, relative, format,
+                )?);
+            }
+            show(hits, under, window.0, window.1)
+        }
+    }
+}
+
+fn page_in_snapshot(
+    db: &rusqlite::Connection,
+    keys: &[(&str, i64)],
+    relative: &str,
+    (offset, limit): (usize, usize),
+) -> Result<serde_json::Value> {
+    use rusqlite::params;
+    use serde_json::json;
+    let mut dirs = serde_json::Map::new();
+    let mut docs = serde_json::Map::new();
+    let high = upper(relative);
+    // Empty BLOB sorts above every TEXT value. A scoped root has no upper
+    // text bound. Only visible rows need metadata or a descendant count.
+    let mut paths = db.prepare_cached(
+        "SELECT path FROM docs_v2 INDEXED BY docs_path_lengths
+    WHERE bundle=?1 AND meta IS NOT NULL AND path>=?2 AND path<coalesce(?3,x'') ORDER BY path",
+    )?;
+    let mut count = db.prepare_cached(
+        "SELECT COUNT(*) FROM docs_v2 INDEXED BY docs_path_lengths
+    WHERE bundle=?1 AND meta IS NOT NULL AND path>=?2 AND path<?3",
+    )?;
+    let mut title = db.prepare_cached("SELECT meta FROM docs_v2 WHERE bundle=?1 AND path=?2")?;
+    let mut skip = offset;
+    let mut more = false;
+    let mut direct = vec![];
+    // Directory keys sort before all document keys, even across scopes.
+    // Seek past a subtree instead of allocating its Hits. We revisit a scope
+    // for titles only if it had documents at this exact level.
+    'pages: for folders in [true, false] {
+        for &(name, bundle) in keys {
+            if !folders && !direct.contains(&name) {
+                continue;
+            }
+            let mut start = relative.to_owned();
+            'seek: loop {
+                let mut rows = paths.query(params![bundle, start, high])?;
+                while let Some(row) = rows.next()? {
+                    let path = row.get_ref(0)?.as_str()?;
+                    let child = path.strip_prefix(relative).context("path outside tree")?;
+                    let folder = child.find('/').map(|end| &path[..relative.len() + end + 1]);
+                    if folders && folder.is_none() {
+                        if direct.last() != Some(&name) {
+                            direct.push(name);
+                        }
+                        continue;
+                    }
+                    if folders == folder.is_some() {
+                        if skip > 0 {
+                            skip -= 1;
+                        } else if dirs.len() + docs.len() == limit {
+                            more = true;
+                            break 'pages;
+                        } else if let Some(dir) = folder {
+                            let n: i64 =
+                                count.query_row(params![bundle, dir, upper(dir)], |r| r.get(0))?;
+                            dirs.insert(format!("{name}:{dir}"), json!(n));
+                        } else {
+                            let meta: String =
+                                title.query_row(params![bundle, path], |r| r.get(0))?;
+                            let meta: Meta = serde_json::from_str(&meta)?;
+                            docs.insert(format!("{name}:{path}"), json!(meta.title));
+                        }
+                    }
+                    if let Some(dir) = folder {
+                        start = upper(dir).context("invalid folder range")?;
+                        continue 'seek;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    let mut out = json!({"dirs":dirs,"docs":docs});
+    if more {
+        out["next"] = json!(offset.saturating_add(limit));
+    }
+    Ok(out)
+}
+
 // Return one directory level. The keys can be passed directly to tree or outline.
 pub fn show(
     hits: Vec<Hit>,
@@ -102,5 +251,78 @@ mod tests {
     fn scoped() {
         assert_eq!(branch("global:dev").unwrap(), "global:dev/");
         assert!(branch("global:../private").is_err());
+    }
+    #[test]
+    fn indexed_tree_matches_full_walk_across_scope_and_utf8_boundaries() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE docs_v2(bundle INTEGER,path TEXT,meta TEXT,len INTEGER,UNIQUE(bundle,path)); CREATE INDEX docs_path_lengths ON docs_v2(bundle,path,len) WHERE meta IS NOT NULL;")?;
+        let all = [("global", 3_i64), ("project", 7_i64)];
+        let paths = [
+            "root.md",
+            "a.md",
+            "a/a.md",
+            "a/deep/a.md",
+            "a/deep/y.md",
+            "a0/other.md",
+            "a/💡.md",
+            "X%_/k.md",
+            "XY_/a.md",
+            "영/설정.md",
+            "영/요금/계산.md",
+            "영0/b.md",
+            "영2/또.md",
+            "🦀.md",
+        ];
+        for (name, id) in all {
+            for p in paths {
+                let meta = serde_json::to_string(&Meta {
+                    title: format!("{name}-{p}"),
+                    ..Default::default()
+                })?;
+                db.execute(
+                    "INSERT INTO docs_v2 VALUES(?,?,?,1)",
+                    rusqlite::params![id, p, meta],
+                )?;
+            }
+            db.execute(
+                "INSERT INTO docs_v2 VALUES(?,'absent/invalid.md',NULL,0)",
+                [id],
+            )?;
+        }
+        for (keys, prefix) in [
+            (&all[..], ""),
+            (&all[..1], ""),
+            (&all[1..], "영/"),
+            (&all[1..], "a/"),
+            (&all[1..], "X%_/"),
+            (&all[..1], "absent/"),
+            (&all[1..], "a/deep/"),
+        ] {
+            let branch = (!prefix.is_empty()).then(|| format!("{}:{prefix}", keys[0].0));
+            for offset in [0, 1, 3, 7, 12, 16, 19, 50, usize::MAX] {
+                for limit in [1, 4, 500] {
+                    let mut hits = Vec::new();
+                    for (name, _) in keys {
+                        for p in paths.iter().filter(|s| s.starts_with(prefix)) {
+                            hits.push(Hit {
+                                cosine: None,
+                                id: format!("{name}:{p}"),
+                                meta: Meta {
+                                    title: format!("{name}-{p}"),
+                                    ..Default::default()
+                                },
+                                record: None,
+                            });
+                        }
+                    }
+                    assert_eq!(
+                        page_in_snapshot(&db, keys, prefix, (offset, limit))?,
+                        show(hits, branch.as_deref(), offset, limit)?,
+                        "{prefix:?} offset={offset}, limit={limit}"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }

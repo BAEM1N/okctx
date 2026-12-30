@@ -15,6 +15,37 @@ impl Bundle {
     fn new(root: &Path) -> Result<Self> {
         Ok(Self(root.to_owned()))
     }
+    #[cfg(windows)]
+    fn reader(&self, key: &str) -> Result<Option<std::io::BufReader<std::io::Take<fs::File>>>> {
+        use std::io::Read;
+        use std::os::windows::fs::OpenOptionsExt;
+        // Inspect the file handle we read from, avoiding a second open for
+        // the leaf's metadata. Parent reparse points are still rejected.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let Some(path) = checked_path(&self.0, key, false) else {
+            return Ok(None);
+        };
+        let file = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || path.is_dir() => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || is_link(&meta) || meta.len() == 0 {
+            return Ok(None);
+        }
+        let size = meta.len();
+        Ok(Some(std::io::BufReader::with_capacity(
+            size.min(8192) as usize,
+            file.take(size),
+        )))
+    }
+
+    #[cfg(not(windows))]
     fn reader(&self, key: &str) -> Result<Option<std::io::BufReader<fs::File>>> {
         let Some(path) = safe_path(&self.0, key) else {
             return Ok(None);
@@ -104,13 +135,44 @@ type Candidate = (String, Option<i64>);
 #[path = "trigram.rs"]
 mod trigram;
 
-fn paths(db: &rusqlite::Connection, bundle: i64, branch: &str) -> Result<Vec<Candidate>> {
-    let mut stmt=db.prepare("SELECT path FROM docs_v2 WHERE bundle=?1 AND meta IS NOT NULL AND substr(path,1,length(?2))=?2 ORDER BY path")?;
-    Ok(stmt
-        .query_map(rusqlite::params![bundle, branch], |r| Ok((r.get(0)?, None)))?
-        .collect::<rusqlite::Result<_>>()?)
+// Resume from the last path using the partial (bundle,path,len) index.
+// Branches end in '/', so the first nonmatching path ends the range.
+fn paths(
+    db: &rusqlite::Connection,
+    bundle: i64,
+    branch: &str,
+    after: &str,
+    limit: i64,
+) -> Result<Vec<Candidate>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT path FROM docs_v2 INDEXED BY docs_path_lengths
+        WHERE bundle=?1 AND meta IS NOT NULL AND path>?2 ORDER BY path LIMIT ?3",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![bundle, after, limit])?;
+    let mut result = Vec::new();
+    while let Some(r) = rows.next()? {
+        let key: String = r.get(0)?;
+        if !key.starts_with(branch) {
+            break;
+        }
+        result.push((key, None));
+    }
+    Ok(result)
+}
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
 }
 fn safe_path(root: &Path, key: &str) -> Option<PathBuf> {
+    checked_path(root, key, true)
+}
+fn checked_path(root: &Path, key: &str, check_leaf: bool) -> Option<PathBuf> {
     if !eligible(Path::new(key)) || key.contains([':', '\\']) {
         return None;
     }
@@ -121,8 +183,11 @@ fn safe_path(root: &Path, key: &str) -> Option<PathBuf> {
             return None;
         }
         path.push(component);
+        if !check_leaf && parts.peek().is_none() {
+            break;
+        }
         let meta = path.symlink_metadata().ok()?;
-        if meta.is_symlink() || (parts.peek().is_none() && !meta.is_file()) {
+        if is_link(&meta) || (parts.peek().is_none() && !meta.is_file()) {
             return None;
         }
     }
@@ -275,16 +340,61 @@ pub fn run(
             .as_deref()
             .and_then(|b| b.strip_prefix(prefix))
             .unwrap_or("");
-        let loaded =
-            catalog::bundle_db(&root, cache, !refresh, refresh).and_then(|(mut db, id)| {
+        let paged = !indexed && engine != Engine::Rg;
+        let mut page_size = if !paged {
+            -1
+        } else if limit - rows.len() <= 32 {
+            96
+        } else {
+            1024
+        };
+        // One-shot reads of fresh caches don't need DDL, a journal-mode
+        // change or a writer. Streams already amortize initialization.
+        let warm = (!refresh && !store::streaming())
+            .then(|| {
+                let db = store::reader(cache).ok()?;
+                let id=db.query_row(
+                "SELECT id FROM bundles_v2 WHERE root=? AND unixepoch()-checked BETWEEN 0 AND 59",
+                [root.as_os_str().as_encoded_bytes()],|r|r.get::<_,i64>(0)
+            ).ok()?;
+                if indexed
+                    && !db
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM trigram_roots WHERE bundle=?)",
+                            [id],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .ok()?
+                {
+                    return None;
+                }
+                Some((db, id))
+            })
+            .flatten();
+        let readonly = warm.is_some();
+        let loaded = warm
+            .map(Ok)
+            .unwrap_or_else(|| catalog::bundle_db(&root, cache, !refresh, refresh))
+            .and_then(|(mut db, id)| {
                 let keys = if indexed {
                     trigram::lookup(&mut db, id, sub, &required, explain)?
                 } else {
-                    paths(&db, id, sub)?
+                    // Keep a single snapshot across pages, even if watch commits meanwhile.
+                    if paged {
+                        db.execute_batch("BEGIN DEFERRED")?;
+                    }
+                    let paths = paths(&db, id, sub, sub, page_size)?;
+                    if paged && paths.is_empty() {
+                        db.execute_batch("COMMIT")?;
+                    }
+                    paths
                 };
+                if readonly && indexed && keys.iter().any(|(_, pending)| pending.is_some()) {
+                    db = store::open(cache)?;
+                }
                 Ok((Some((db, id)), keys))
             });
-        let (mut db, keys) = match loaded {
+        let (mut db, mut keys) = match loaded {
             Ok(value) => value,
             Err(e) => {
                 if explain {
@@ -316,13 +426,29 @@ pub fn run(
         let mut rg = engine == Engine::Rg;
         let mut start = 0;
         let mut scratch = String::new();
-        while start < keys.len() && (rows.len() < limit || remaining > 0) {
+        let mut first_page = true;
+        while rows.len() < limit || remaining > 0 {
+            if start == keys.len() {
+                if !paged || keys.len() != page_size as usize {
+                    break;
+                }
+                let Some((conn, id)) = db.as_ref() else { break };
+                page_size = 1024;
+                keys = paths(conn, *id, sub, &keys.last().unwrap().0, page_size)?;
+                if keys.is_empty() {
+                    break;
+                }
+                selected += keys.len();
+                start = 0;
+                first_page = false;
+            }
             // Probe the first paths sequentially. Expand in bounded windows
             // only for sparse matches, full scans or filter construction.
-            let serial = !rg && remaining == 0 && limit - rows.len() <= 32 && start < 32;
+            let serial =
+                first_page && !rg && remaining == 0 && limit - rows.len() <= 32 && start < 32;
             let width = if serial {
                 1
-            } else if start == 32 && !rg {
+            } else if first_page && start == 32 && !rg {
                 64
             } else {
                 256
@@ -423,6 +549,9 @@ pub fn run(
                 }
                 pending.clear();
             }
+        }
+        if paged && let Some((conn, _)) = db.as_ref() {
+            conn.execute_batch("COMMIT")?;
         }
     }
     if explain {

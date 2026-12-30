@@ -21,15 +21,137 @@ struct Change {
     meta: Option<Meta>,
 }
 
-fn scan(root: &Path, old: &mut HashMap<String, (i64, i64)>, refresh: bool) -> Result<Vec<Change>> {
+fn entries(
+    root: &Path,
+    format: Format,
+) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+    WalkDir::new(root).into_iter().filter_entry(move |e| {
+        e.depth() == 0
+            || (!e.file_name().to_string_lossy().starts_with('.')
+                && !format.generated(e.file_name()))
+    })
+}
+
+fn agent_instructions(name: &str) -> bool {
+    ["AGENT.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"]
+        .iter()
+        .any(|s| name.eq_ignore_ascii_case(s))
+}
+
+// The hook is generated before an agent starts. Stop at the first
+// reference, without reading content, building a cache or loading a model.
+pub(crate) fn has_markdown_reference(root: &Path) -> Result<bool> {
+    for item in entries(root, Format::Markdown) {
+        let e = item?;
+        if !e.file_type().is_file() || !Format::Markdown.eligible(e.path()) {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy();
+        if agent_instructions(&name) {
+            continue;
+        }
+        let key = e
+            .path()
+            .strip_prefix(root)?
+            .to_str()
+            .context("non-UTF8 path")?;
+        if key.contains(':') || cfg!(unix) && key.contains('\\') {
+            continue;
+        }
+        if e.metadata()?.len() > 0 && e.path().canonicalize()?.starts_with(root) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A small optional directory snapshot for the hook. No Markdown bodies,
+/// titles, shell fragments, cache files or model calls are needed here.
+/// Only retain the lexically first IDs that could fit. Directories come first.
+pub(crate) fn hook_map(root: &Path, budget: usize) -> Result<Option<String>> {
+    use std::collections::BTreeSet;
+    // Even the smallest quoted ID with comma costs at least 12 bytes.
+    let keep = budget / 12 + 1;
+    let mut names: BTreeSet<(bool, String)> = BTreeSet::new();
+    for item in fs::read_dir(root)? {
+        let entry = item?;
+        let name = entry.file_name();
+        let Some(text) = name.to_str() else { continue };
+        if text.len() > 96
+            || text.starts_with(['.', '-'])
+            || text.contains("..")
+            || !text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            continue;
+        }
+        let ty = entry.file_type()?;
+        if ty.is_symlink() || !(ty.is_dir() || ty.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        if ty.is_dir() {
+            if Format::Markdown.generated(&name) {
+                continue;
+            }
+        } else if !Format::Markdown.eligible(&path) || agent_instructions(text) {
+            continue;
+        }
+        let id = format!("project:{text}{}", if ty.is_dir() { "/" } else { "" });
+        // Reserve two brackets and two quotes. Paths need no JSON escapes.
+        if id.len() + 4 > budget {
+            continue;
+        }
+        let row = (ty.is_file(), id);
+        if names.len() == keep && names.last().is_some_and(|last| last <= &row) {
+            continue;
+        }
+        let resolved = path.canonicalize()?;
+        if !resolved.starts_with(root) {
+            continue;
+        }
+        if ty.is_dir() {
+            if !has_markdown_reference(&resolved)? {
+                continue;
+            }
+        } else if entry.metadata()?.len() == 0 {
+            continue;
+        }
+        names.insert(row);
+        if names.len() > keep {
+            names.pop_last();
+        }
+    }
+    let mut ids = Vec::new();
+    let mut used = 2;
+    for (_, id) in names {
+        let extra = id.len() + 2 + usize::from(!ids.is_empty());
+        if used + extra > budget {
+            break;
+        }
+        used += extra;
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let out = serde_json::to_string(&ids)?;
+    debug_assert_eq!(out.len(), used);
+    Ok(Some(out))
+}
+
+fn scan(
+    root: &Path,
+    old: &mut HashMap<String, (i64, i64)>,
+    refresh: bool,
+    format: Format,
+) -> Result<Vec<Change>> {
     let mut changed = Vec::new();
-    for entry in WalkDir::new(root)
-        .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
-    {
+    for entry in entries(root, format) {
         let entry = entry?;
         let path = entry.path();
-        if !entry.file_type().is_file() || !eligible(path) {
+        if !entry.file_type().is_file() || !format.eligible(path) {
             continue;
         }
         let key = path
@@ -52,14 +174,20 @@ fn scan(root: &Path, old: &mut HashMap<String, (i64, i64)>, refresh: bool) -> Re
             old.insert(key, (0, 0));
             continue;
         }
-        changed.push(read_change(path, key, modified, size)?);
+        changed.push(read_change(path, key, modified, size, format)?);
     }
     Ok(changed)
 }
 
-fn read_change(path: &Path, key: String, modified: i64, size: i64) -> Result<Change> {
+fn read_change(
+    path: &Path,
+    key: String,
+    modified: i64,
+    size: i64,
+    format: Format,
+) -> Result<Change> {
     let raw = fs::read_to_string(path).with_context(|| key.clone())?;
-    let meta = match parse(&raw, &key) {
+    let meta = match format.parse(&raw, &key) {
         Ok(doc) => doc.map(|d| d.0),
         Err(_) => {
             eprintln!("invalid YAML: {key}");
@@ -136,7 +264,13 @@ pub(crate) fn delta(
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|t| t.as_nanos() as i64)
             .unwrap_or(i64::MIN);
-        changes.push(read_change(path, key, modified, i64::try_from(m.len())?)?);
+        changes.push(read_change(
+            path,
+            key,
+            modified,
+            i64::try_from(m.len())?,
+            Format::Okf,
+        )?);
     }
     let n = changes.len() + deleted.len();
     if n > 0 {
@@ -151,6 +285,7 @@ fn update(
     bundle: i64,
     revision: i64,
     refresh: bool,
+    format: Format,
 ) -> Result<()> {
     let mut old: HashMap<_, _> = db
         .prepare("SELECT path,mtime,size FROM docs_v2 WHERE bundle=?")?
@@ -161,7 +296,7 @@ fn update(
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let changes = scan(root, &mut old, refresh)?;
+    let changes = scan(root, &mut old, refresh, format)?;
     apply(
         db,
         bundle,
@@ -182,11 +317,29 @@ fn apply(
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let dirty = !changes.is_empty() || !deleted.is_empty();
     ensure!(tx.execute("UPDATE bundles_v2 SET checked=CASE WHEN ? THEN unixepoch() ELSE checked END, revision=revision+? WHERE id=? AND revision=?",params![full,dirty,bundle,revision])?==1,"concurrent index change");
+    // On a new cache, stream postings into a sequential staging table.
+    // Build each B-tree in key order. Updates never drop an existing index.
+    let bulk = full
+        && changes.len() >= 8192
+        && deleted.is_empty()
+        && !tx.query_row("SELECT EXISTS(SELECT 1 FROM docs_v2)", [], |r| {
+            r.get::<_, bool>(0)
+        })?;
+    if bulk {
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS terms_by_doc;
+          CREATE TEMP TABLE new_terms(term TEXT NOT NULL,doc INTEGER NOT NULL,tf REAL NOT NULL);",
+        )?;
+    }
     {
         let mut del = tx.prepare("DELETE FROM docs_v2 WHERE bundle=? AND path=?")?;
         let mut put =
             tx.prepare("INSERT INTO docs_v2(bundle,path,mtime,size,meta,len) VALUES(?,?,?,?,?,?)")?;
-        let mut term = tx.prepare("INSERT INTO terms_v2(bundle,term,doc,tf) VALUES(?,?,?,?)")?;
+        let mut term = tx.prepare(if bulk {
+            "INSERT INTO temp.new_terms(term,doc,tf) VALUES(?2,?3,?4)"
+        } else {
+            "INSERT INTO terms_v2(bundle,term,doc,tf) VALUES(?,?,?,?)"
+        })?;
         for path in deleted {
             del.execute(params![bundle, path])?;
         }
@@ -205,7 +358,9 @@ fn apply(
             } else {
                 (None, 0)
             };
-            del.execute(params![bundle, change.path])?;
+            if !bulk {
+                del.execute(params![bundle, change.path])?;
+            }
             let id = put.insert(params![
                 bundle,
                 change.path,
@@ -218,6 +373,10 @@ fn apply(
                 term.execute(params![bundle, word, id, f])?;
             }
         }
+    }
+    if bulk {
+        tx.execute("INSERT INTO terms_v2(bundle,term,doc,tf) SELECT ?1,term,doc,tf FROM temp.new_terms ORDER BY term,doc", [bundle])?;
+        tx.execute_batch("DROP TABLE temp.new_terms; CREATE INDEX terms_by_doc ON terms_v2(doc);")?;
     }
     // Keep corpus statistics in the same revision as the postings. Older
     // databases acquire statistics on their next normal catalog check.
@@ -252,9 +411,19 @@ pub(crate) fn bundle_db(
     cache: &Path,
     cached: bool,
     refresh: bool,
-) -> Result<(Connection, i64)> {
+) -> Result<(store::Database, i64)> {
+    bundle_index(root, cache, cached, refresh, Format::Okf)
+}
+pub(crate) fn bundle_index(
+    root: &Path,
+    cache: &Path,
+    cached: bool,
+    refresh: bool,
+    format: Format,
+) -> Result<(store::Database, i64)> {
     let mut db = store::open(cache)?;
-    let key = root.as_os_str().as_encoded_bytes();
+    let key_bytes = format.key(root);
+    let key = key_bytes.as_ref();
     let state = |db: &Connection| {
         db.query_row(
             "SELECT id,revision,unixepoch()-checked FROM bundles_v2 WHERE root=?",
@@ -275,9 +444,10 @@ pub(crate) fn bundle_db(
         db.execute("INSERT OR IGNORE INTO bundles_v2(root) VALUES(?)", [key])?;
         state(&db)?.context("missing bundle")?
     };
-    if refresh || !cached || !(0..60).contains(&age) {
-        update(&mut db, root, bundle, revision, refresh)?;
+    if refresh || !cached || (!(0..60).contains(&age) && !store::validated(root)) {
+        update(&mut db, root, bundle, revision, refresh, format)?;
     }
+    store::remember(root);
     Ok((db, bundle))
 }
 
@@ -288,11 +458,25 @@ fn load(
     refresh: bool,
     prefix: &str,
     branch: &str,
+    format: Format,
 ) -> Result<Vec<Hit>> {
-    let (db, bundle) = bundle_db(root, cache, cached, refresh)?;
-    let key = root.as_os_str().as_encoded_bytes();
-    let mut stmt=db.prepare("SELECT d.id,d.path,d.meta,d.len,b.revision FROM docs_v2 d JOIN bundles_v2 b ON d.bundle=b.id WHERE d.bundle=? AND d.meta IS NOT NULL AND substr(d.path,1,length(?2))=?2 ORDER BY d.path")?;
-    let mut rows = stmt.query(params![bundle, branch])?;
+    let (db, bundle) = bundle_index(root, cache, cached, refresh, format)?;
+    let key_bytes = format.key(root);
+    let key = key_bytes.as_ref();
+    load_rows(&db, bundle, key, prefix, branch)
+}
+
+fn load_rows(
+    db: &Connection,
+    bundle: i64,
+    key: &[u8],
+    prefix: &str,
+    branch: &str,
+) -> Result<Vec<Hit>> {
+    let mut stmt=db.prepare("SELECT d.id,d.path,d.meta,d.len,b.revision FROM docs_v2 d JOIN bundles_v2 b ON d.bundle=b.id
+        WHERE d.bundle=?1 AND d.meta IS NOT NULL AND d.path>=?2 AND d.path<coalesce(?3,x'')
+        AND substr(d.path,1,length(?2))=?2 ORDER BY d.path")?;
+    let mut rows = stmt.query(params![bundle, branch, tree::upper(branch)])?;
     let scope = *blake3::Hasher::new()
         .update(key)
         .update(&[0])
@@ -317,6 +501,35 @@ fn load(
     Ok(hits)
 }
 
+// Unranked lexical misses can request a bounded local scan. The probe and
+// read share a snapshot, so a concurrent import cannot defeat the limit.
+// Never deserialize a large bundle merely to decide whether to use a model.
+pub(crate) fn small_markdown(
+    root: &Path,
+    cache: &Path,
+    branch: &str,
+    cap: u16,
+) -> Result<Option<Vec<Hit>>> {
+    ensure!(
+        cap > 0 && (branch.is_empty() || branch.ends_with('/')),
+        "invalid fallback scope"
+    );
+    let format = Format::Markdown;
+    let (mut db, bundle) = bundle_index(root, cache, true, false, format)?;
+    let tx = db.transaction()?;
+    let over:bool=tx.query_row(
+      "SELECT EXISTS(SELECT 1 FROM docs_v2 INDEXED BY docs_path_lengths
+       WHERE bundle=?1 AND meta IS NOT NULL AND path>=?2 AND path<coalesce(?3,x'') LIMIT 1 OFFSET ?4)",
+      params![bundle,branch,tree::upper(branch),cap],|r|r.get(0))?;
+    if over {
+        return Ok(None);
+    }
+    let hits = load_rows(&tx, bundle, &format.key(root), "project", branch)?;
+    ensure!(hits.len() <= usize::from(cap), "fallback limit exceeded");
+    tx.commit()?;
+    Ok(Some(hits))
+}
+
 pub fn collect(
     root: &Path,
     cache: &Path,
@@ -325,12 +538,23 @@ pub fn collect(
     prefix: &str,
     branch: &str,
 ) -> Result<Vec<Hit>> {
+    collect_as(root, cache, cached, refresh, prefix, branch, Format::Okf)
+}
+pub(crate) fn collect_as(
+    root: &Path,
+    cache: &Path,
+    cached: bool,
+    refresh: bool,
+    prefix: &str,
+    branch: &str,
+    format: Format,
+) -> Result<Vec<Hit>> {
     let root = root.canonicalize()?;
-    match load(&root, cache, cached, refresh, prefix, branch) {
+    match load(&root, cache, cached, refresh, prefix, branch, format) {
         Ok(hits) => Ok(hits),
         Err(e) => {
             eprintln!("catalog unavailable ({e}), reading Markdown");
-            let mut hits: Vec<_> = scan(&root, &mut HashMap::new(), true)?
+            let mut hits: Vec<_> = scan(&root, &mut HashMap::new(), true, format)?
                 .into_iter()
                 .filter(|row| row.path.starts_with(branch))
                 .filter_map(|row| {
@@ -351,6 +575,61 @@ pub fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bulk_build_retains_delete_index_and_rolls_back_on_failure() -> Result<()> {
+        let dir = PathBuf::from(format!(
+            "target/bulk-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+        let mut db = store::open(&dir)?;
+        db.execute(
+            "INSERT INTO bundles_v2(root) VALUES (?)",
+            [b"test".as_slice()],
+        )?;
+        let id = db.last_insert_rowid();
+        let batch = |duplicate: bool| {
+            (0..8192)
+                .map(|i| Change {
+                    path: format!("{}.md", if duplicate && i == 1 { 0 } else { i }),
+                    modified: 1,
+                    size: 1,
+                    meta: Some(Meta {
+                        title: "release".into(),
+                        ..Default::default()
+                    }),
+                })
+                .collect()
+        };
+        assert!(apply(&mut db, id, 0, batch(true), vec![], true).is_err());
+        let count = |db: &Connection| {
+            db.query_row(
+                "SELECT count(*) FROM terms_v2 INDEXED BY terms_by_doc",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        assert_eq!(count(&db)?, 0);
+        apply(&mut db, id, 0, batch(false), vec![], true)?;
+        let total = count(&db)?;
+        assert!(total >= 8192);
+        apply(&mut db, id, 1, vec![], vec!["0.md".into()], false)?;
+        assert_eq!(count(&db)?, total - total / 8192);
+        assert_eq!(
+            db.query_row(
+                "SELECT length(packed) FROM lengths_v1 WHERE bundle=?",
+                [id],
+                |r| r.get::<_, i64>(0)
+            )?,
+            8191 * 12
+        );
+        drop(db);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn scope_and_delta_match_fresh_scan() -> Result<()> {
         let dir = PathBuf::from(format!(

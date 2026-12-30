@@ -13,6 +13,10 @@ enum Via {
 enum Evidence {
     /// Send the query and up to 1,200 characters of the leading body to Jev via LiteLLM
     Jev,
+    /// Protect near ties. Only borderline semantic results send the query and up to 1,200 characters to Jev
+    Gated,
+    /// Use the same local safeguards as gated, without asking an evidence judge
+    Cautious,
     First,
     Auto,
     All,
@@ -22,14 +26,32 @@ enum Evidence {
 pub struct Request {
     /// Query, folder key, or scoped Markdown ID
     query: String,
+    /// Search titles, headings and paths in this Markdown directory without writing OKF files. Local only.
+    #[arg(long,value_name="DIR",conflicts_with_all=["inspect","handoffs"])]
+    markdown: Option<PathBuf>,
+    /// On an empty Markdown BM25 result, show one folder level as kind=tree
+    #[arg(long,requires="markdown",conflicts_with_all=["focus","summary","evidence","exact","rerank","rrf","full","section"])]
+    tree_on_miss: bool,
+    /// After a Markdown BM25 miss, retry locally only if the folder contains at most N indexed documents
+    #[arg(long,requires="markdown",value_name="N",value_parser=clap::value_parser!(u16).range(1..),conflicts_with_all=["focus","rerank","rrf","exact","section","full","follow_links"])]
+    semantic_on_miss: Option<u16>,
     /// Read JSON strings from stdin, returning one response per line. Use - as the query.
     #[arg(long)]
     stream: bool,
+    /// For immutable bundles only. Skip periodic catalog checks after the first stream lookup.
+    #[arg(long, requires = "stream", conflicts_with = "refresh")]
+    stable_index: bool,
+    /// While a live route is pending, encode a new query on an already warm local model.
+    #[arg(long,requires="stream",conflicts_with_all=["mode","markdown","refresh","decision_cache_only","full","inspect","handoffs"])]
+    overlap_routing: bool,
     #[arg(long, value_enum, default_value = "auto")]
     via: Via,
     /// Read ranked Markdown bodies in one call. Auto limits clear semantic matches.
     #[arg(long, value_enum, conflicts_with_all=["section","summary","focus"])]
     evidence: Option<Evidence>,
+    /// Ask a judge only if a positive verdict could save this many budget units (bytes, or tokens with --tokenizer)
+    #[arg(long,requires="evidence",value_name="N",value_parser=clap::value_parser!(u32).range(1..=1000000))]
+    judge_min_savings: Option<u32>,
     /// Return revision, provenance, input state and outgoing links for an ID
     #[arg(long,conflicts_with_all=["summary","focus","section","evidence","full","handoffs","exact","mode"])]
     inspect: bool,
@@ -39,9 +61,15 @@ pub struct Request {
     /// List handoff IDs, goals and next actions under a scoped folder
     #[arg(long,conflicts_with_all=["summary","focus","section","evidence","exact","mode"])]
     handoffs: bool,
-    /// Expand relative Markdown links from the leading result within the scope (requires --evidence all)
+    /// Expand relative Markdown links from ranked results within the scope (requires --evidence all or gated)
     #[arg(long, value_parser=clap::value_parser!(u8).range(1..=2),requires="evidence")]
     follow_links: Option<u8>,
+    /// Reserve one to three top-ranked documents as starting points for link expansion
+    #[arg(long, value_parser=clap::value_parser!(u8).range(1..=3), requires="follow_links")]
+    link_seeds: Option<u8>,
+    /// Cap inserted link targets and fill remaining slots with ranked hits
+    #[arg(long,value_parser=clap::value_parser!(u8).range(1..=100),requires="follow_links",value_name="N")]
+    link_limit: Option<u8>,
     /// Return description and tags with a search hit, or metadata for an ID
     #[arg(long, conflicts_with = "section")]
     summary: bool,
@@ -66,6 +94,8 @@ pub struct Request {
     /// Local Hugging Face tokenizer.json for exact accounting
     #[arg(long)]
     tokenizer: Option<PathBuf>,
+    #[arg(skip)]
+    budget_counter: std::rc::Rc<std::cell::RefCell<Option<BudgetCounter>>>,
     /// Row offset, or Unicode character offset for a section
     #[arg(long, default_value_t = 0)]
     offset: usize,
@@ -75,12 +105,50 @@ pub struct Request {
     explain: bool,
     #[arg(long)]
     mode: Option<Mode>,
+    /// Maximum lexical candidates sent to the embedding API. Requires --mode remote and at least --limit
+    #[arg(long,value_parser=clap::value_parser!(u8).range(1..=32))]
+    remote_candidates: Option<u8>,
     #[arg(long)]
     rrf: bool,
     #[arg(long)]
     rerank: bool,
     #[command(flatten)]
     routing: decision::Options,
+}
+
+// Shared only by copies of one context request. Reload after a file
+// replacement and leave the stream usable if parsing a new file fails.
+struct BudgetCounter {
+    stamp: (u64, SystemTime),
+    tokenizer: std::rc::Rc<tokenizers::Tokenizer>,
+}
+
+impl Request {
+    fn counter(&self) -> Result<Option<std::rc::Rc<tokenizers::Tokenizer>>> {
+        let Some(path) = &self.tokenizer else {
+            return Ok(None);
+        };
+        let meta = fs::metadata(path)?;
+        let stamp = (meta.len(), meta.modified()?);
+        if let Some(counter) = self.budget_counter.borrow().as_ref()
+            && counter.stamp == stamp
+        {
+            return Ok(Some(counter.tokenizer.clone()));
+        }
+        let mut t = native::load_tokenizer(path)?;
+        t.with_truncation(None)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        t.with_padding(None);
+        let t = std::rc::Rc::new(t);
+        if self.explain {
+            eprintln!("budget tokenizer loaded");
+        }
+        *self.budget_counter.borrow_mut() = Some(BudgetCounter {
+            stamp,
+            tokenizer: t.clone(),
+        });
+        Ok(Some(t))
+    }
 }
 
 pub fn schema() -> Result<()> {
@@ -164,23 +232,27 @@ fn emit(r: &Request, kind: &str, rows: Vec<Value>, text: Option<&str>) -> Result
 fn emit_rows(
     r: &Request,
     kind: &str,
-    mut rows: Vec<Value>,
+    rows: Vec<Value>,
     text: Option<&str>,
     total: Option<usize>,
 ) -> Result<()> {
-    let tokenizer = r
-        .tokenizer
-        .as_ref()
-        .map(|path| {
-            let mut t =
-                tokenizers::Tokenizer::from_file(path).map_err(|e| anyhow::anyhow!("{e}"))?;
-            t.with_truncation(None)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            t.with_padding(None);
-            Ok::<_, anyhow::Error>(t)
-        })
-        .transpose()?;
-    let fits = |v: &Value| -> Result<bool> {
+    let (out, _) = pack_rows(r, kind, rows, text, total)?;
+    println!("{out}");
+    Ok(())
+}
+
+// Return the size of the exact serialized line, including escaping, the
+// continuation cursor and newline. The judge and CLI share this one packer.
+fn pack_rows(
+    r: &Request,
+    kind: &str,
+    mut rows: Vec<Value>,
+    text: Option<&str>,
+    total: Option<usize>,
+) -> Result<(Value, usize)> {
+    let tokenizer = r.counter()?;
+    let mut used = 0;
+    let mut fits = |v: &Value| -> Result<bool> {
         let s = format!("{v}\n");
         let n = if let Some(t) = &tokenizer {
             t.encode(s, false)
@@ -189,6 +261,7 @@ fn emit_rows(
         } else {
             s.len()
         };
+        used = n;
         Ok(n <= r.budget as usize)
     };
     let mut out = json!({"kind":kind});
@@ -239,8 +312,7 @@ fn emit_rows(
             out["next"] = json!(next);
         }
     }
-    println!("{out}");
-    Ok(())
+    Ok((out, used))
 }
 
 fn summary(h: &Hit) -> Value {
@@ -258,9 +330,9 @@ fn contains_phrase(query: &str, phrase: &str) -> bool {
 }
 
 fn focus(r: &mut Request, local: &Path, global: &Path, id: &str, single: bool) -> Result<bool> {
-    let path = document(local, global, id)?;
+    let path = document_as(local, global, id, r.format())?;
     let raw = fs::read_to_string(path)?;
-    let Some((meta, body)) = parse(&raw, id.split_once(':').unwrap().1)? else {
+    let Some((meta, body)) = r.format().parse(&raw, id.split_once(':').unwrap().1)? else {
         return Ok(false);
     };
     let query = r.query.trim().to_lowercase();
@@ -295,7 +367,66 @@ fn focus(r: &mut Request, local: &Path, global: &Path, id: &str, single: bool) -
     Ok(true)
 }
 
-pub fn run(r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Path) -> Result<()> {
+impl Request {
+    fn format(&self) -> Format {
+        if self.markdown.is_some() {
+            Format::Markdown
+        } else {
+            Format::Okf
+        }
+    }
+    pub(super) fn markdown(&self) -> bool {
+        self.markdown.is_some()
+    }
+}
+pub fn run(
+    mut r: Request,
+    home: &Path,
+    mut local: PathBuf,
+    global: PathBuf,
+    cache: &Path,
+) -> Result<()> {
+    ensure!(
+        !decision::cache_only() || r.evidence != Some(Evidence::Jev),
+        "use --evidence gated with --decision-cache-only"
+    );
+    ensure!(
+        r.remote_candidates.is_none() || r.mode == Some(Mode::Remote),
+        "--remote-candidates requires --mode remote"
+    );
+    if let Some(dir) = &r.markdown {
+        ensure!(dir.is_dir(), "--markdown expects a directory");
+        ensure!(
+            r.semantic_on_miss.is_none()
+                || (matches!(r.via, Via::Auto | Via::Search)
+                    && r.mode.is_none_or(|m| m == Mode::Bm25)),
+            "--semantic-on-miss requires local BM25 search"
+        );
+        ensure!(
+            !r.tree_on_miss
+                || (matches!(r.via, Via::Auto | Via::Search)
+                    && r.mode.is_none_or(|m| m == Mode::Bm25)),
+            "--tree-on-miss requires local BM25 search"
+        );
+        ensure!(
+            !matches!(r.scope, Scope::Global)
+                && !r.under.as_deref().is_some_and(|b| b.starts_with("global:")),
+            "--markdown is project-only"
+        );
+        ensure!(
+            r.routing.decision.unwrap_or_default() == decision::Provider::Off
+                && r.mode != Some(Mode::Remote)
+                && !matches!(r.evidence, Some(Evidence::Gated | Evidence::Jev)),
+            "--markdown supports local retrieval only"
+        );
+        ensure!(
+            r.via != Via::Grep,
+            "use --via search for Markdown headings or rg for body literals"
+        );
+        r.routing.decision = Some(decision::Provider::Off);
+        r.scope = Scope::Project;
+        local = dir.canonicalize()?;
+    }
     if !r.stream {
         return one(r, home, local, global, cache);
     }
@@ -305,6 +436,7 @@ pub fn run(r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
     );
     use std::io::{BufRead, Write};
     native::start_stream();
+    let _session = store::stream(cache, r.stable_index);
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         let mut req = r.clone();
@@ -334,10 +466,16 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             "use a scoped document ID for --full or --inspect and a scoped folder for --handoffs"
         );
     }
+    if r.judge_min_savings.is_some() {
+        ensure!(
+            matches!(r.evidence, Some(Evidence::Gated | Evidence::Jev)),
+            "--judge-min-savings requires --evidence gated or jev"
+        );
+    }
     if r.follow_links.is_some() {
         ensure!(
-            r.evidence == Some(Evidence::All),
-            "--follow-links requires --evidence all"
+            matches!(r.evidence, Some(Evidence::All | Evidence::Gated)),
+            "--follow-links requires --evidence all or gated"
         );
     }
     if r.evidence.is_some() || r.exact {
@@ -357,10 +495,12 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             "outside requested scope"
         );
         if r.via == Via::Auto && q.ends_with(".md") {
-            let path = document(&local, &global, q)?;
+            let path = document_as(&local, &global, q, r.format())?;
             let raw = fs::read_to_string(path)?;
-            let (meta, body) =
-                parse(&raw, &q[q.find(':').unwrap() + 1..])?.context("not a concept")?;
+            let (meta, body) = r
+                .format()
+                .parse(&raw, &q[q.find(':').unwrap() + 1..])?
+                .context("not a concept")?;
             if r.inspect {
                 return emit(
                     &r,
@@ -385,7 +525,11 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                     None,
                 );
             }
-            let hs = sections(body);
+            let mut hs = sections(body);
+            // A file without ATX headings is still addressable as one section.
+            if r.markdown.is_some() && hs.is_empty() && !body.is_empty() {
+                hs.push((0, 1, &meta.title));
+            }
             if let Some(n) = r.section {
                 let &(start, level, _) = hs.get(n.wrapping_sub(1)).context("invalid section")?;
                 let end = hs[n..]
@@ -408,7 +552,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
     ensure!(r.section.is_none(), "--section requires a scoped ID");
     let via = match r.via {
         Via::Auto if scoped => Via::Tree,
-        Via::Auto if r.mode.is_some() => Via::Search,
+        Via::Auto if r.mode.is_some() || r.markdown.is_some() => Via::Search,
         Via::Auto => route(q),
         v => v,
     };
@@ -459,20 +603,29 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
         );
         branch = Some(q);
     }
+    if via == Via::Tree && !r.handoffs && (r.via != Via::Auto || scoped) {
+        return browse(&r, &local, &global, cache, branch);
+    }
     let search_settings = if via == Via::Search {
         let mut settings = Settings::resolve(
             home,
-            r.mode,
+            r.mode.or_else(|| r.markdown.as_ref().map(|_| Mode::Bm25)),
             None,
             None,
             std::mem::take(&mut r.routing),
             false,
         )?;
+        settings.set_remote_candidates(r.remote_candidates, limit)?;
         r.mode = settings.search_mode(r.mode, r.exact)?;
-        if !r.refresh
+        ensure!(
+            r.mode != Some(Mode::Remote) || !r.rrf,
+            "remote does not support --rrf"
+        );
+        if r.markdown.is_none()
+            && !r.refresh
             && !r.exact
             && branch.is_none()
-            && r.mode == Some(Mode::Cascade)
+            && matches!(r.mode, Some(Mode::Cascade | Mode::Remote | Mode::Staged))
             && let Some(found) = rank::cached_cascade(
                 &local,
                 &global,
@@ -485,7 +638,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
                 r.rerank,
             )?
         {
-            return emit_hits(&r, &found, &local, &global);
+            return emit_hits(&r, &found, &local, &global, cache, None);
         }
         if !r.focus
             && !r.rerank
@@ -493,31 +646,48 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             && branch.is_none()
             && settings.mode == Mode::Bm25
             && (r.mode.is_some() || settings.routing.provider == decision::Provider::Off)
-            && let Ok(found) = postings::shortlist(
-                &local,
-                &global,
+            && let Ok(found) = postings::shortlist_as(
+                [&local, &global],
                 r.scope,
                 cache,
                 q,
                 limit.unwrap_or(5),
                 r.explain,
+                r.format(),
             )
         {
-            return emit_hits(&r, &found, &local, &global);
+            return emit_hits(&r, &found, &local, &global, cache, Some(settings));
         }
         Some(settings)
     } else {
         None
     };
-    let mut hits = tree::collect(
-        local.clone(),
-        global.clone(),
-        r.scope,
-        branch,
-        cache,
-        !r.refresh,
-        r.refresh,
-    )?;
+    let mut hits = if r.markdown.is_some() {
+        let prefix = branch.map(tree::branch).transpose()?;
+        let relative = prefix
+            .as_deref()
+            .and_then(|b| b.strip_prefix("project:"))
+            .unwrap_or("");
+        catalog::collect_as(
+            &local,
+            cache,
+            !r.refresh,
+            r.refresh,
+            "project",
+            relative,
+            r.format(),
+        )?
+    } else {
+        tree::collect(
+            local.clone(),
+            global.clone(),
+            r.scope,
+            branch,
+            cache,
+            !r.refresh,
+            r.refresh,
+        )?
+    };
     if via == Via::Tree && r.via == Via::Auto && !scoped {
         if let Some(topic) = q
             .strip_suffix(" 문서 뭐 있어?")
@@ -551,17 +721,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
     }
     if via == Via::Tree {
         let v = tree::show(hits, branch, r.offset, limit.unwrap_or(100) + 1)?;
-        let rows = ["dirs", "docs"]
-            .iter()
-            .flat_map(|k| {
-                v[*k]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .map(|(k, v)| json!([k, v]))
-            })
-            .collect();
-        return emit(&r, "tree", rows, None);
+        return emit_page(&r, v);
     }
     let settings = search_settings.unwrap();
     let q = q.to_owned();
@@ -581,8 +741,22 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
             return Ok(());
         }
     }
+    let retry = r.semantic_on_miss.map(|_| settings.clone());
     let (found, single) = retrieve(
-        hits, &q, cache, settings, r.mode, r.explain, limit, r.refresh, r.rrf, r.rerank, true,
+        hits,
+        &q,
+        cache,
+        settings,
+        Retrieval {
+            mode: r.mode,
+            explain: r.explain,
+            limit,
+            refresh: r.refresh,
+            rrf: r.rrf,
+            rerank: r.rerank,
+            local_fast: true,
+            overlap_routing: r.overlap_routing,
+        },
     )?;
     if r.focus
         && single
@@ -592,7 +766,7 @@ fn one(mut r: Request, home: &Path, local: PathBuf, global: PathBuf, cache: &Pat
     {
         return Ok(());
     }
-    emit_hits(&r, &found, &local, &global)
+    emit_hits(&r, &found, &local, &global, cache, retry)
 }
 fn evidence_count(found: &[Hit], policy: Evidence, query: &str) -> usize {
     match policy {
@@ -610,27 +784,147 @@ fn evidence_count(found: &[Hit], policy: Evidence, query: &str) -> usize {
         _ => found.len(),
     }
 }
-fn expand(r: &Request, hits: &[Hit], local: &Path, global: &Path, depth: u8) -> Result<Vec<Hit>> {
+// A positive single-passage verdict cannot separate near-tied candidates.
+// The second number is the shortest prefix a live verdict may authorize.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EvidencePlan {
+    keep: usize,
+    on_yes: Option<usize>,
+}
+
+impl EvidencePlan {
+    fn local(keep: usize) -> Self {
+        Self { keep, on_yes: None }
+    }
+    fn ask(keep: usize, on_yes: usize) -> Self {
+        Self {
+            keep,
+            on_yes: Some(on_yes),
+        }
+    }
+    fn accepted(self, policy: Evidence, stop: bool, confidence: f64) -> usize {
+        if stop && (policy == Evidence::Jev || confidence >= 0.95) {
+            self.on_yes.unwrap_or(self.keep)
+        } else {
+            self.keep
+        }
+    }
+}
+
+fn evidence_plan(found: &[Hit], policy: Evidence, query: &str, links: bool) -> EvidencePlan {
+    let n = found.len();
+    let all = EvidencePlan::local(n);
+    if links || n < 2 || decision::comparison(query) && policy != Evidence::First {
+        return all;
+    }
+    match policy {
+        Evidence::Jev => return EvidencePlan::ask(n, 1),
+        Evidence::Gated | Evidence::Cautious => {}
+        _ => return EvidencePlan::local(evidence_count(found, policy, query)),
+    }
+    // BM25, link expansion, mixed scores and non-monotone rankings do not
+    // establish a cosine margin. Do not transmit an excerpt in these cases.
+    if !found.windows(2).all(|pair| {
+        matches!((pair[0].cosine, pair[1].cosine),
+        (Some(a), Some(b)) if a.is_finite() && b.is_finite() && a >= b)
+    }) {
+        return all;
+    }
+    let gap = |i: usize| found[i].cosine.unwrap() - found[i + 1].cosine.unwrap();
+    let borderline = |keep, on_yes| match policy {
+        Evidence::Gated => EvidencePlan::ask(keep, on_yes),
+        _ => EvidencePlan::local(keep),
+    };
+    let first = gap(0);
+    if first >= 0.06 {
+        return EvidencePlan::local(1);
+    }
+    let second = (n > 2).then(|| gap(1));
+    if first >= 0.04 {
+        let fallback = if second.is_some_and(|x| x >= 0.04) {
+            2
+        } else {
+            n
+        };
+        return borderline(fallback, 1);
+    }
+    match second {
+        Some(x) if x >= 0.04 => EvidencePlan::local(2),
+        Some(x) if x >= 0.02 && first + x >= 0.03 => borderline(n, 2),
+        _ => all,
+    }
+}
+
+// Linked documents are validated before entering the queue. Retain a small
+// per-request window so expansion and disclosure can use the same read.
+// Include allocation capacity in the bound, even if the header was large.
+#[derive(Default)]
+struct Passages {
+    saved: BTreeMap<String, String>,
+    bytes: usize,
+    reused: usize,
+}
+impl Passages {
+    const MAX_BYTES: usize = 128 * 1024;
+    fn keep(&mut self, id: &str, body: String) {
+        let bytes = body.capacity();
+        if self.bytes.saturating_add(bytes) <= Self::MAX_BYTES {
+            self.bytes += bytes;
+            self.saved.insert(id.to_owned(), body);
+        }
+    }
+    fn take(&mut self, format: Format, local: &Path, global: &Path, id: &str) -> Result<String> {
+        if let Some(body) = self.saved.remove(id) {
+            self.bytes -= body.capacity();
+            self.reused += 1;
+            return Ok(body);
+        }
+        let mut raw = fs::read_to_string(document_as(local, global, id, format)?)?;
+        let (_, body) = format
+            .parse(&raw, id.split_once(':').context("unscoped ID")?.1)?
+            .context("not a concept")?;
+        let prefix = raw.len() - body.len();
+        raw.drain(..prefix);
+        Ok(raw)
+    }
+}
+
+fn expand(
+    r: &Request,
+    hits: &[Hit],
+    local: &Path,
+    global: &Path,
+    depth: u8,
+    passages: &mut Passages,
+) -> Result<Vec<Hit>> {
     use pulldown_cmark::{Event, Parser, Tag};
     use std::collections::{BTreeSet, VecDeque};
-    let Some(seed) = hits.first() else {
-        return Ok(vec![]);
-    };
     let limit = r.limit.unwrap_or(5) as usize;
     let branch = r.under.as_deref().map(tree::branch).transpose()?;
-    let mut seen = BTreeSet::from([seed.id.clone()]);
-    let mut out = vec![Hit {
-        id: seed.id.clone(),
-        ..Default::default()
-    }];
-    let mut queue = VecDeque::from([(seed.id.clone(), 0)]);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut queue = VecDeque::new();
+    for seed in hits
+        .iter()
+        .take(usize::from(r.link_seeds.unwrap_or(1)).min(limit))
+    {
+        if seen.insert(seed.id.clone()) {
+            out.push(Hit {
+                id: seed.id.clone(),
+                ..Default::default()
+            });
+            queue.push_back((seed.id.clone(), 0));
+        }
+    }
+    let expanded = r
+        .link_limit
+        .map_or(limit, |max| (out.len() + usize::from(max)).min(limit));
     while let Some((id, level)) = queue.pop_front() {
-        if level >= depth || out.len() >= limit {
+        if level >= depth || out.len() >= expanded {
             break;
         }
-        let raw = fs::read_to_string(document(local, global, &id)?)?;
-        let (_, body) = parse(&raw, id.split_once(':').unwrap().1)?.context("not a concept")?;
-        for event in Parser::new(body) {
+        let body = passages.take(r.format(), local, global, &id)?;
+        for event in Parser::new(&body) {
             let Event::Start(Tag::Link { dest_url, .. }) = event else {
                 continue;
             };
@@ -640,15 +934,10 @@ fn expand(r: &Request, hits: &[Hit], local: &Path, global: &Path, depth: u8) -> 
             if branch.as_ref().is_some_and(|b| !next.starts_with(b)) || !seen.insert(next.clone()) {
                 continue;
             }
-            let Ok(path) = document(local, global, &next) else {
+            let Ok(related) = passages.take(r.format(), local, global, &next) else {
                 continue;
             };
-            let Ok(text) = fs::read_to_string(path) else {
-                continue;
-            };
-            if !matches!(parse(&text, next.split_once(':').unwrap().1), Ok(Some(_))) {
-                continue;
-            }
+            passages.keep(&next, related);
             if r.explain {
                 eprintln!("link {id} -> {next}");
             }
@@ -657,10 +946,11 @@ fn expand(r: &Request, hits: &[Hit], local: &Path, global: &Path, depth: u8) -> 
                 id: next,
                 ..Default::default()
             });
-            if out.len() == limit {
+            if out.len() == expanded {
                 break;
             }
         }
+        passages.keep(&id, body);
     }
     for h in hits {
         if out.len() == limit {
@@ -675,11 +965,127 @@ fn expand(r: &Request, hits: &[Hit], local: &Path, global: &Path, depth: u8) -> 
     }
     Ok(out)
 }
-fn emit_hits(r: &Request, found: &[Hit], local: &Path, global: &Path) -> Result<()> {
+fn browse(
+    r: &Request,
+    local: &Path,
+    global: &Path,
+    cache: &Path,
+    branch: Option<&str>,
+) -> Result<()> {
+    let v = tree::page(
+        [local, global],
+        r.scope,
+        branch,
+        cache,
+        r.refresh,
+        r.format(),
+        (r.offset, r.limit.unwrap_or(100) as usize + 1),
+    )?;
+    emit_page(r, v)
+}
+fn emit_page(r: &Request, v: Value) -> Result<()> {
+    let rows = ["dirs", "docs"]
+        .iter()
+        .flat_map(|k| {
+            v[*k]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| json!([k, v]))
+        })
+        .collect();
+    emit(r, "tree", rows, None)
+}
+fn semantic_retry(
+    r: &Request,
+    local: &Path,
+    cache: &Path,
+    mut settings: Settings,
+    cap: u16,
+) -> Result<Vec<Hit>> {
+    ensure!(
+        r.markdown.is_some()
+            && settings.mode == Mode::Bm25
+            && settings.routing.provider == decision::Provider::Off,
+        "invalid semantic fallback"
+    );
+    if settings.embeddings_disabled {
+        if r.explain {
+            eprintln!("semantic-on-miss skipped=disabled");
+        }
+        return Ok(vec![]);
+    }
+    let branch = r.under.as_deref().map(tree::branch).transpose()?;
+    let relative = branch
+        .as_deref()
+        .map(|k| k.strip_prefix("project:").context("outside project"))
+        .transpose()?
+        .unwrap_or("");
+    let Some(hits) = catalog::small_markdown(local, cache, relative, cap)? else {
+        if r.explain {
+            eprintln!("semantic-on-miss skipped=too_many cap={cap}");
+        }
+        return Ok(vec![]);
+    };
+    if r.explain {
+        eprintln!("semantic-on-miss docs={} cap={cap}", hits.len());
+    }
+    if hits.is_empty() {
+        return Ok(vec![]);
+    }
+    settings.mode = Mode::Semantic;
+    settings.exact = true;
+    rank::rank(
+        hits,
+        r.query.trim(),
+        cache,
+        settings,
+        rank::Options {
+            explain: r.explain,
+            limit: r.limit.unwrap_or(5) as usize,
+            refresh: r.refresh,
+            auto: false,
+            rrf: false,
+            rerank: false,
+        },
+        None,
+    )
+}
+
+fn emit_hits(
+    r: &Request,
+    found: &[Hit],
+    local: &Path,
+    global: &Path,
+    cache: &Path,
+    retry: Option<Settings>,
+) -> Result<()> {
+    let additional = if found.is_empty()
+        && let (Some(cap), Some(settings)) = (r.semantic_on_miss, retry)
+    {
+        match semantic_retry(r, local, cache, settings, cap) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                eprintln!("Local retry unavailable ({e}), keeping the lexical miss");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let found = additional.as_deref().unwrap_or(found);
+    if r.tree_on_miss && found.is_empty() {
+        let mut fallback = r.clone();
+        fallback.limit = Some(r.limit.unwrap_or(5));
+        // A miss already validated the catalog (including a requested refresh).
+        fallback.refresh = false;
+        return browse(&fallback, local, global, cache, r.under.as_deref());
+    }
     if let Some(policy) = r.evidence {
         let expanded;
+        let mut passages = Passages::default();
         let found = if let Some(depth) = r.follow_links {
-            expanded = expand(r, found, local, global, depth)?;
+            expanded = expand(r, found, local, global, depth, &mut passages)?;
             &expanded[..]
         } else {
             found
@@ -690,43 +1096,106 @@ fn emit_hits(r: &Request, found: &[Hit], local: &Path, global: &Path) -> Result<
             }
         }
         let remaining = found.get(r.offset..).unwrap_or_default();
-        let count = evidence_count(remaining, policy, &r.query);
+        let plan = evidence_plan(remaining, policy, &r.query, r.follow_links.is_some());
+        let count = plan.keep;
+        if r.explain && policy == Evidence::Cautious {
+            eprintln!("cautious keep={}", plan.keep);
+        }
+        if r.explain && policy == Evidence::Gated {
+            eprintln!("gated keep={} on_yes={:?}", plan.keep, plan.on_yes);
+        }
         let mut rows = Vec::new();
-        // Avoid loading more pages when even unescaped bodies exhaust the byte budget.
-        let mut bytes = 0usize;
-        for h in remaining.iter().take(count) {
-            let raw = fs::read_to_string(document(local, global, &h.id)?)?;
-            let (_, body) =
-                parse(&raw, h.id.split_once(':').unwrap().1)?.context("not a concept")?;
-            if policy == Evidence::Jev
-                && rows.is_empty()
-                && remaining.len() > 1
-                && !decision::comparison(&r.query)
+        // Unescaped IDs and bodies give a lower bound on the JSON size.
+        // No later passage can survive trimming if even its empty row
+        // cannot fit. An exact tokenizer has different bounds.
+        let mut bytes = b"{\"kind\":\"evidence\",\"rows\":[]}\n".len();
+        let row_bytes = |id: &str| id.len().saturating_add(br#"["",""]"#.len());
+        for h in remaining.iter().take(plan.keep) {
+            let body = passages.take(r.format(), local, global, &h.id)?;
+            bytes = bytes
+                .saturating_add(usize::from(!rows.is_empty()))
+                .saturating_add(row_bytes(&h.id))
+                .saturating_add(body.len());
+            rows.push(Value::Array(vec![json!(h.id), Value::String(body)]));
+            if rows.len() >= count {
+                break;
+            }
+            if r.tokenizer.is_none()
+                && bytes
+                    .saturating_add(1)
+                    .saturating_add(row_bytes(&remaining[rows.len()].id))
+                    > r.budget as usize
             {
+                break;
+            }
+        }
+        if r.explain && r.follow_links.is_some() {
+            eprintln!("link body reuses={}", passages.reused);
+        }
+        let Some(at) = plan.on_yes else {
+            return emit_rows(r, "evidence", rows, None, Some(found.len()));
+        };
+        // Compare what would actually be delivered in each case. Do not
+        // transmit a passage that cannot change the visible page.
+        let (mut out, units) = pack_rows(r, "evidence", rows, None, Some(found.len()))?;
+        let visible = out["rows"].as_array().context("missing evidence rows")?;
+        if visible.len() <= at {
+            if r.explain {
+                let unit = if r.tokenizer.is_none() {
+                    "byte"
+                } else {
+                    "token"
+                };
+                eprintln!("judge skipped={unit}_budget potential=0");
+            }
+        } else {
+            let (smaller, reduced) = pack_rows(
+                r,
+                "evidence",
+                visible[..at].to_vec(),
+                None,
+                Some(found.len()),
+            )?;
+            let potential = units.saturating_sub(reduced);
+            let threshold = r.judge_min_savings.unwrap_or(1) as usize;
+            if potential < threshold {
+                if r.explain {
+                    eprintln!(
+                        "judge skipped=min_savings potential={potential} threshold={threshold}"
+                    );
+                }
+            } else {
+                if r.explain {
+                    eprintln!("judge potential={potential} threshold={threshold}");
+                }
                 let started = std::time::Instant::now();
-                match decision::sufficient(&r.query, body) {
-                    Ok((stop, prob)) => {
+                match decision::sufficient(
+                    &r.query,
+                    visible[0][1].as_str().context("missing first body")?,
+                    (policy == Evidence::Gated).then_some((cache, r.refresh)),
+                ) {
+                    Ok(None) => {
+                        if r.explain {
+                            eprintln!("judge skipped=cache_miss");
+                        }
+                    }
+                    Ok(Some((stop, prob, reused))) => {
                         if r.explain {
                             eprintln!(
-                                "jev sufficient={stop} confidence={prob:.3} ms={}",
+                                "jev sufficient={stop} confidence={prob:.3} ms={} reused={reused}",
                                 started.elapsed().as_millis()
                             );
                         }
-                        if stop {
-                            rows.push(json!([h.id, body]));
-                            break;
+                        if plan.accepted(policy, stop, prob) == at {
+                            out = smaller;
                         }
                     }
                     Err(e) => eprintln!("Jev evidence fallback: {e}"),
                 }
             }
-            bytes = bytes.saturating_add(body.len());
-            rows.push(json!([h.id, body]));
-            if r.tokenizer.is_none() && bytes > r.budget as usize {
-                break;
-            }
         }
-        return emit_rows(r, "evidence", rows, None, Some(found.len()));
+        println!("{out}");
+        return Ok(());
     }
     let rows = found
         .iter()
@@ -744,6 +1213,96 @@ fn emit_hits(r: &Request, found: &[Hit], local: &Path, global: &Path) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn passages_release_capacity_and_skip_large_input() {
+        let mut pages = Passages::default();
+        let mut large = String::with_capacity(Passages::MAX_BYTES + 1);
+        large.push('x');
+        pages.keep("project:x.md", large);
+        assert_eq!(pages.bytes, 0);
+        pages.keep("project:y.md", "small".to_owned());
+        let empty = Path::new("");
+        assert_eq!(
+            pages
+                .take(Format::Okf, empty, empty, "project:y.md")
+                .unwrap(),
+            "small"
+        );
+        assert_eq!((pages.bytes, pages.reused), (0, 1));
+    }
+    #[test]
+    fn guarded_evidence_preserves_close_hits() {
+        let plan = |scores: &[f32], q: &str, follow| {
+            let rows: Vec<_> = scores
+                .iter()
+                .map(|&s| Hit {
+                    cosine: Some(s),
+                    ..Default::default()
+                })
+                .collect();
+            evidence_plan(&rows, Evidence::Gated, q, follow)
+        };
+        for scores in [
+            &[0.8, 0.79, 0.78][..],
+            &[0.77, 0.8, 0.7],
+            &[0.8, f32::NAN, 0.6],
+            &[0.80, 0.764, 0.763],
+        ] {
+            assert_eq!(plan(scores, "deploy", false), EvidencePlan::local(3));
+        }
+        assert_eq!(plan(&[0.80, 0.79], "deploy", false), EvidencePlan::local(2));
+        assert_eq!(
+            plan(&[0.80, 0.65, 0.60], "deploy", false),
+            EvidencePlan::local(1)
+        );
+        assert_eq!(
+            plan(&[0.80, 0.78, 0.70], "deploy", false),
+            EvidencePlan::local(2)
+        );
+        assert_eq!(
+            plan(&[0.80, 0.65, 0.60], "배포 비교", false),
+            EvidencePlan::local(3)
+        );
+        assert_eq!(
+            plan(&[0.80, 0.65, 0.60], "deploy", true),
+            EvidencePlan::local(3)
+        );
+        assert_eq!(
+            plan(&[0.80, 0.75, 0.67], "deploy", false),
+            EvidencePlan::ask(2, 1)
+        );
+        let p = plan(&[0.80, 0.78, 0.75], "deploy", false);
+        assert_eq!(p, EvidencePlan::ask(3, 2));
+        assert_eq!(p.accepted(Evidence::Gated, true, 0.95), 2);
+        assert_eq!(p.accepted(Evidence::Gated, true, 0.94), 3);
+        assert_eq!(p.accepted(Evidence::Gated, false, 1.0), 3);
+        let no_scores = [Hit::default(), Hit::default()];
+        assert_eq!(
+            evidence_plan(&no_scores, Evidence::Gated, "deploy", false),
+            EvidencePlan::local(2)
+        );
+        assert_eq!(
+            evidence_plan(&no_scores, Evidence::Jev, "deploy", false),
+            EvidencePlan::ask(2, 1)
+        );
+    }
+    #[test]
+    fn cautious_is_the_no_judge_control_for_gated() {
+        for a in [0.0_f32, 0.01, 0.03, 0.045, 0.075] {
+            for b in [0.0_f32, 0.015, 0.025, 0.055, 0.1] {
+                let hits = [0.8, 0.8 - a, 0.8 - a - b, 0.3].map(|score| Hit {
+                    cosine: Some(score),
+                    ..Default::default()
+                });
+                for n in 0..=hits.len() {
+                    let control = evidence_plan(&hits[..n], Evidence::Cautious, "probe", false);
+                    let gated = evidence_plan(&hits[..n], Evidence::Gated, "probe", false);
+                    assert_eq!(control, EvidencePlan::local(gated.keep));
+                    assert_eq!(control.accepted(Evidence::Cautious, true, 1.0), gated.keep);
+                }
+            }
+        }
+    }
     #[test]
     fn auto_evidence_preserves_ambiguous_hits() {
         let rows: Vec<_> = [0.72, 0.71, 0.6]

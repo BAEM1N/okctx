@@ -44,6 +44,27 @@ fn select(
         .collect()
 }
 
+// Keep owned bytes, never a pointer into a SQLite row or a live native view.
+// Two local model families, with at most 2 MiB of packed graph data each.
+const GRAPH_PAGE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) struct GraphPage {
+    key: blake3::Hash,
+    members: Vec<u8>,
+    bytes: Vec<u8>,
+}
+impl GraphPage {
+    fn keep(self, cache: &Path, backend: usize) {
+        if self
+            .members
+            .capacity()
+            .saturating_add(self.bytes.capacity())
+            <= GRAPH_PAGE_BYTES
+        {
+            store::put_graph(cache, backend, self);
+        }
+    }
+}
+
 pub struct Query<'a> {
     pub cache: &'a Path,
     pub stamp: blake3::Hash,
@@ -54,6 +75,26 @@ pub struct Query<'a> {
 }
 
 impl Query<'_> {
+    fn viewed(
+        &self,
+        docs: &BTreeMap<u64, usize>,
+        bytes: &[u8],
+        reused: bool,
+    ) -> Result<Vec<usize>> {
+        let index = create(self.query.len())?;
+        // SAFETY: verified bytes remain borrowed and immutable until the
+        // local index and all search results have been dropped.
+        unsafe { index.view_from_buffer(bytes)? };
+        if self.explain {
+            eprintln!(
+                "hnsw: hit candidates={} source={}",
+                self.count,
+                if reused { "stream" } else { "sqlite" }
+            );
+        }
+        select(&index, docs, self.query, self.count)
+    }
+
     pub fn search(
         &self,
         hits: &[Hit],
@@ -77,9 +118,19 @@ impl Query<'_> {
         }
         let key = hash.finalize();
         let slot = (key.as_bytes()[0] % 8) as i64 + if self.query.len() == 1024 { 8 } else { 0 };
-        let db = store::open(self.cache)?;
         let ids: BTreeSet<_> = docs.keys().copied().collect();
         let packed: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        let backend = usize::from(self.query.len() == 1024);
+        if let Some(page) = store::take_graph(self.cache, backend)
+            && !self.refresh
+            && page.key == key
+            && page.members == packed
+        {
+            let result = self.viewed(&docs, &page.bytes, true)?;
+            page.keep(self.cache, backend);
+            return Ok(result);
+        }
+        let db = store::open(self.cache)?;
         let mut previous = BTreeSet::new();
         let mut graph = None;
         if !self.refresh {
@@ -100,16 +151,17 @@ impl Query<'_> {
                 && members.len() % 8 == 0
                 && digest(&members, &bytes).as_bytes().as_slice() == sum
             {
-                let index = create(self.query.len())?;
                 if members == packed {
-                    // SAFETY: bytes is an owned immutable Vec. index is local to this
-                    // block and drops before bytes, including on the error path.
-                    unsafe { index.view_from_buffer(&bytes)? };
-                    if self.explain {
-                        eprintln!("hnsw: hit candidates={}", self.count)
+                    let result = self.viewed(&docs, &bytes, false)?;
+                    GraphPage {
+                        key,
+                        members,
+                        bytes,
                     }
-                    return select(&index, &docs, self.query, self.count);
+                    .keep(self.cache, backend);
+                    return Ok(result);
                 }
+                let index = create(self.query.len())?;
                 let old: BTreeSet<_> = members
                     .chunks_exact(8)
                     .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
@@ -161,6 +213,12 @@ impl Query<'_> {
                 sum.as_bytes().as_slice()
             ],
         )?;
+        GraphPage {
+            key,
+            members: packed,
+            bytes,
+        }
+        .keep(self.cache, backend);
         Ok(results)
     }
 }
@@ -231,6 +289,83 @@ mod tests {
         let db = store::open(&path)?;
         db.execute("UPDATE graphs_v1 SET graph=x'01'", [])?;
         assert_eq!(query.search(&hits, |i| Ok(vector(i, 64)))?.len(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn only_stable_stream_reuses_a_matching_graph() -> Result<()> {
+        let path = PathBuf::from(format!(
+            "target/graph-stable-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let mut hits = fixture(512);
+        let q = vector(3, 64);
+        let mut query = Query {
+            cache: &path,
+            stamp: blake3::hash(b"one"),
+            query: &q,
+            count: 64,
+            refresh: false,
+            explain: true,
+        };
+        let expected = query.search(&hits, |i| Ok(vector(i, 64)))?;
+        let guard = store::stream(&path, false);
+        assert_eq!(
+            expected,
+            query.search(&hits, |_| panic!("unexpected rebuild"))?
+        );
+        assert!(store::take_graph(&path, 0).is_none());
+        drop(guard);
+        let guard = store::stream(&path, true);
+        assert_eq!(
+            expected,
+            query.search(&hits, |_| panic!("expected graph on disk"))?
+        );
+        assert!(store::take_graph(&path, 1).is_none());
+        assert!(store::take_graph(&path.join("other"), 0).is_none());
+        store::open(&path)?.execute("DELETE FROM graphs_v1", [])?;
+        assert_eq!(
+            expected,
+            query.search(&hits, |_| panic!("expected warm graph"))?
+        );
+        hits.swap(3, 9);
+        assert_eq!(
+            9,
+            query.search(&hits, |_| panic!("order is not membership"))?[0]
+        );
+        hits[7].record.as_mut().unwrap().doc = 800;
+        let mut reads = 0;
+        let _ = query.search(&hits, |i| {
+            reads += 1;
+            Ok(vector(i, 64))
+        })?;
+        assert_eq!(reads, 512);
+        query.stamp = blake3::hash(b"two");
+        reads = 0;
+        let _ = query.search(&hits, |i| {
+            reads += 1;
+            Ok(vector(i, 64))
+        })?;
+        assert_eq!(reads, 512);
+        query.refresh = true;
+        reads = 0;
+        let _ = query.search(&hits, |i| {
+            reads += 1;
+            Ok(vector(i, 64))
+        })?;
+        assert_eq!(reads, 512);
+        GraphPage {
+            key: query.stamp,
+            members: vec![],
+            bytes: vec![0; GRAPH_PAGE_BYTES + 1],
+        }
+        .keep(&path, 1);
+        assert!(store::take_graph(&path, 1).is_none());
+        drop(guard);
+        assert!(store::take_graph(&path, 0).is_none());
         Ok(())
     }
 

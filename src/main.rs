@@ -15,9 +15,14 @@ mod grep;
 mod harness;
 mod knowledge;
 mod lifecycle;
+mod markdown;
+use markdown::Format;
 mod native;
 mod postings;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod qwen;
 mod rank;
+mod remote;
 mod setup;
 mod store;
 mod tree;
@@ -33,6 +38,8 @@ struct Settings {
     review: bool,
     #[serde(skip)]
     exact: bool,
+    #[serde(skip)]
+    remote_candidates: Option<u8>,
     #[serde(default)]
     embeddings_disabled: bool,
     #[serde(default)]
@@ -42,6 +49,20 @@ struct Settings {
     threads: u8,
 }
 impl Settings {
+    fn set_remote_candidates(&mut self, count: Option<u8>, limit: Option<usize>) -> Result<()> {
+        if let Some(n) = count {
+            ensure!(
+                self.mode == Mode::Remote,
+                "--remote-candidates requires --mode remote"
+            );
+            ensure!(
+                usize::from(n) >= limit.unwrap_or(5),
+                "--remote-candidates must cover --limit (default 5)"
+            );
+        }
+        self.remote_candidates = count;
+        Ok(())
+    }
     // Treat an explicit full scan as a fixed vector mode. Routing, title
     // shortcuts and inference fallback must not silently turn it into BM25.
     fn search_mode(&mut self, requested: Option<Mode>, exact: bool) -> Result<Option<Mode>> {
@@ -49,7 +70,7 @@ impl Settings {
             return Ok(requested);
         }
         ensure!(
-            self.mode != Mode::Bm25,
+            !matches!(self.mode, Mode::Bm25 | Mode::Remote),
             "--exact requires vector search. Use --mode semantic or --mode hybrid with an installed model"
         );
         self.exact = true;
@@ -73,6 +94,7 @@ impl Settings {
                 review: false,
                 embeddings_disabled: false,
                 exact: false,
+                remote_candidates: None,
                 routing: Default::default(),
                 mode: Mode::Bm25,
                 model: Backend::Gemma,
@@ -96,6 +118,10 @@ impl Settings {
             cfg.threads = t
         }
         ensure!((1..=16).contains(&cfg.threads), "threads must be 1..16");
+        ensure!(
+            cfg.mode != Mode::Remote || (!save && mode == Some(Mode::Remote)),
+            "remote requires explicit --mode remote per invocation"
+        );
         let changed = cfg.routing.update(options)?;
         if save && (changed || mode.is_some() || model.is_some() || threads.is_some()) {
             cfg.save(home)?;
@@ -119,6 +145,12 @@ use rank::Mode;
 #[derive(Parser)]
 #[command(version, about = "Local OKF context • search → outline → read")]
 struct Cli {
+    /// Wait for gateway responses without an okctx deadline for this process.
+    #[arg(long, global = true)]
+    no_model_timeout: bool,
+    /// Use cached route and gated-evidence decisions only. Separate remote embeddings are unaffected.
+    #[arg(long, global = true)]
+    decision_cache_only: bool,
     #[arg(long, global = true, help = "Project bundle directory")]
     project: Option<PathBuf>,
     #[arg(long, global = true, help = "User bundle directory")]
@@ -224,6 +256,9 @@ enum Cmd {
         under: Option<String>,
         #[arg(long, value_enum)]
         mode: Option<Mode>,
+        /// Maximum lexical candidates sent to the embedding API. Requires --mode remote and at least --limit
+        #[arg(long,value_parser=clap::value_parser!(u8).range(1..=32))]
+        remote_candidates: Option<u8>,
         #[arg(
             long,
             value_enum,
@@ -284,6 +319,15 @@ enum Cmd {
         topic: agent::Topic,
         #[arg(long, value_enum, default_value = "en")]
         lang: agent::Language,
+        /// Print a two-line hook for a project-relative directory of ordinary Markdown
+        #[arg(long, value_name = "DIR")]
+        markdown: Option<PathBuf>,
+        /// Emit nothing for a missing folder or one without reference notes
+        #[arg(long, requires = "markdown")]
+        if_present: bool,
+        /// Append a bounded JSON array of sample top-level IDs to the two-line hook
+        #[arg(long, requires="markdown", value_name="N",value_parser=clap::value_parser!(u16).range(32..=4096))]
+        map_bytes: Option<u16>,
     },
     /// Print the personal Korean agent instructions
     Hook,
@@ -445,11 +489,26 @@ struct Hit {
 }
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if cli.decision_cache_only {
+        decision::use_cached_decisions();
+    }
+    if cli.no_model_timeout {
+        decision::wait_for_models();
+    }
+    if matches!(&cli.command,Cmd::Context(r) if r.markdown()) {
+        ensure!(
+            cli.project.is_none() && cli.global.is_none(),
+            "--markdown supplies the root. Omit --project and --global"
+        );
+    }
     let home = env::home_dir().context("home")?;
-    let local = cli
+    let local = match cli
         .project
         .or_else(|| env::var_os("OKCTX_PROJECT").map(PathBuf::from))
-        .unwrap_or(project()?);
+    {
+        Some(path) => path,
+        None => project()?,
+    };
     let global = cli
         .global
         .or_else(|| env::var_os("OKCTX_GLOBAL").map(PathBuf::from))
@@ -523,8 +582,25 @@ fn main() -> Result<()> {
             )?)?
         ),
         Cmd::Agent {
+            topic,
+            lang,
+            markdown: Some(dir),
+            if_present,
+            map_bytes,
+        } => {
+            ensure!(
+                matches!(topic, agent::Topic::Hook),
+                "--markdown applies to agent hook only"
+            );
+            if let Some(hook) = agent::markdown_hook(lang, &dir, if_present, map_bytes)? {
+                println!("{hook}");
+            }
+        }
+        Cmd::Agent {
             topic: agent::Topic::Hook,
             lang,
+            markdown: None,
+            ..
         } => {
             // Built-in instructions remain available with a missing or broken config.
             let (handoff, review) =
@@ -536,7 +612,12 @@ fn main() -> Result<()> {
                     });
             println!("{}", agent::hook(lang, handoff, review));
         }
-        Cmd::Agent { topic, lang } => println!("{}", agent::instructions(topic, lang)),
+        Cmd::Agent {
+            topic,
+            lang,
+            markdown: None,
+            ..
+        } => println!("{}", agent::instructions(topic, lang)),
         Cmd::Hook => println!("{HOOK}"),
         Cmd::Paths => println!(
             "project={}\nglobal={}\ncache={}\nconfig={}\nmodels={}\ndatabase={}",
@@ -607,19 +688,16 @@ fn main() -> Result<()> {
             offset,
             refresh,
         } => {
-            let hits = tree::collect(
-                local,
-                global,
+            let page = tree::page(
+                [&local, &global],
                 Scope::Both,
                 folder.as_deref(),
                 &cache,
-                !refresh,
                 refresh,
+                Format::Okf,
+                (offset, limit as usize),
             )?;
-            println!(
-                "{}",
-                tree::show(hits, folder.as_deref(), offset, limit as usize)?
-            );
+            println!("{page}");
         }
         Cmd::Search {
             rrf,
@@ -630,6 +708,7 @@ fn main() -> Result<()> {
             refresh,
             cached,
             mode,
+            remote_candidates,
             model,
             threads,
             explain,
@@ -639,41 +718,50 @@ fn main() -> Result<()> {
             routing,
         } => {
             let mut settings = Settings::resolve(&home, mode, model, threads, routing, false)?;
+            settings.set_remote_candidates(remote_candidates, limit)?;
             let mode = settings.search_mode(mode, exact)?;
+            ensure!(
+                mode != Some(Mode::Remote) || !rrf,
+                "remote does not support --rrf"
+            );
             ensure!(!query.trim().is_empty(), "empty query");
-            let direct =
-                if cached && !refresh && under.is_none() && !exact && mode == Some(Mode::Cascade) {
-                    rank::cached_cascade(
-                        &local,
-                        &global,
-                        scope,
-                        &cache,
-                        &query,
-                        &settings,
-                        limit.unwrap_or(5),
-                        explain,
-                        rerank,
-                    )?
-                } else if cached
-                    && !refresh
-                    && under.is_none()
-                    && !rerank
-                    && settings.mode == Mode::Bm25
-                    && (mode.is_some() || settings.routing.provider == decision::Provider::Off)
-                {
-                    postings::shortlist(
-                        &local,
-                        &global,
-                        scope,
-                        &cache,
-                        &query,
-                        limit.unwrap_or(5),
-                        explain,
-                    )
-                    .ok()
-                } else {
-                    None
-                };
+            let direct = if cached
+                && !refresh
+                && under.is_none()
+                && !exact
+                && matches!(mode, Some(Mode::Cascade | Mode::Remote | Mode::Staged))
+            {
+                rank::cached_cascade(
+                    &local,
+                    &global,
+                    scope,
+                    &cache,
+                    &query,
+                    &settings,
+                    limit.unwrap_or(5),
+                    explain,
+                    rerank,
+                )?
+            } else if cached
+                && !refresh
+                && under.is_none()
+                && !rerank
+                && settings.mode == Mode::Bm25
+                && (mode.is_some() || settings.routing.provider == decision::Provider::Off)
+            {
+                postings::shortlist(
+                    &local,
+                    &global,
+                    scope,
+                    &cache,
+                    &query,
+                    limit.unwrap_or(5),
+                    explain,
+                )
+                .ok()
+            } else {
+                None
+            };
             let results = if let Some(hits) = direct {
                 hits
             } else {
@@ -687,8 +775,20 @@ fn main() -> Result<()> {
                     refresh,
                 )?;
                 retrieve(
-                    hits, &query, &cache, settings, mode, explain, limit, refresh, rrf, rerank,
-                    false,
+                    hits,
+                    &query,
+                    &cache,
+                    settings,
+                    Retrieval {
+                        mode,
+                        explain,
+                        limit,
+                        refresh,
+                        rrf,
+                        rerank,
+                        local_fast: false,
+                        overlap_routing: false,
+                    },
                 )?
                 .0
             };
@@ -747,6 +847,9 @@ fn main() -> Result<()> {
 }
 
 fn document(local: &Path, global: &Path, id_arg: &str) -> Result<PathBuf> {
+    document_as(local, global, id_arg, Format::Okf)
+}
+fn document_as(local: &Path, global: &Path, id_arg: &str, format: Format) -> Result<PathBuf> {
     let (scope, key) = id_arg.split_once(':').context("expected scope:path")?;
     let root = match scope {
         "project" => local,
@@ -755,9 +858,11 @@ fn document(local: &Path, global: &Path, id_arg: &str) -> Result<PathBuf> {
     }
     .canonicalize()?;
     ensure!(
-        eligible(Path::new(key))
+        format.eligible(Path::new(key))
             && !key.contains([':', '\\'])
-            && key.split('/').all(|s| !s.is_empty() && !s.starts_with('.')),
+            && key.split('/').all(|s| !s.is_empty()
+                && !s.starts_with('.')
+                && !format.generated(std::ffi::OsStr::new(s))),
         "invalid path"
     );
     let mut path = root.clone();
@@ -770,11 +875,8 @@ fn document(local: &Path, global: &Path, id_arg: &str) -> Result<PathBuf> {
 
     Ok(path)
 }
-fn retrieve(
-    hits: Vec<Hit>,
-    query: &str,
-    cache: &Path,
-    mut settings: Settings,
+// Options supplied by the caller. The router resolves the final rank limit.
+struct Retrieval {
     mode: Option<Mode>,
     explain: bool,
     limit: Option<usize>,
@@ -782,7 +884,25 @@ fn retrieve(
     rrf: bool,
     rerank: bool,
     local_fast: bool,
+    overlap_routing: bool,
+}
+fn retrieve(
+    hits: Vec<Hit>,
+    query: &str,
+    cache: &Path,
+    mut settings: Settings,
+    options: Retrieval,
 ) -> Result<(Vec<Hit>, bool)> {
+    let Retrieval {
+        mode,
+        explain,
+        limit,
+        refresh,
+        rrf,
+        rerank,
+        local_fast,
+        overlap_routing,
+    } = options;
     if hits.is_empty() || limit == Some(0) {
         return Ok((vec![], false));
     }
@@ -804,10 +924,23 @@ fn retrieve(
     let use_router =
         !exact && mode.is_none() && settings.routing.provider != decision::Provider::Off;
     let mut inferred = 5;
+    // Only this request can consume the speculative result.
+    let mut prepared = None;
     if use_router {
-        let mut plan = settings
-            .routing
-            .plan(&query, &cache, refresh, settings.mode);
+        let overlap = overlap_routing
+            && !refresh
+            && !decision::cache_only()
+            && native::can_prepare(&settings);
+        let mut encode = || {
+            prepared = native::prepare_query(query, cache, &settings, explain);
+        };
+        let mut plan = settings.routing.plan_with(
+            query,
+            cache,
+            refresh,
+            settings.mode,
+            overlap.then_some(&mut encode as &mut dyn FnMut()),
+        );
         plan.constrain(settings.embeddings_disabled);
         if explain {
             eprintln!("{}", serde_json::to_string(&plan)?);
@@ -815,17 +948,14 @@ fn retrieve(
         settings.mode = plan.mode;
         inferred = plan.limit;
     }
-    let ranked = rank::rank(
-        hits,
-        &query,
-        &cache,
-        settings,
+    let options = rank::Options {
         explain,
-        limit.unwrap_or(inferred),
+        limit: limit.unwrap_or(inferred),
         refresh,
-        use_router || (local_fast && mode.is_none()),
+        auto: use_router || (local_fast && mode.is_none()),
         rrf,
         rerank,
-    )?;
+    };
+    let ranked = rank::rank(hits, query, cache, settings, options, prepared)?;
     Ok((ranked, use_router && inferred == decision::SINGLE_LIMIT))
 }

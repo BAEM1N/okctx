@@ -2,7 +2,202 @@
 use super::*;
 use rusqlite::Connection;
 
-pub fn open(cache: &Path) -> Result<Connection> {
+// Only a foreground context stream keeps connections alive. Transactions and
+// result sets are per request so external watch updates stay visible.
+thread_local! {
+    static SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
+}
+struct Session {
+    cache: PathBuf,
+    idle: [Option<Connection>; 3],
+    snapshots: [Option<postings::Snapshot>; 2],
+    vectors: Option<native::Vectors>,
+    graph_pages: Option<[Option<ann::GraphPage>; 2]>,
+    validated: Option<std::collections::HashSet<PathBuf>>,
+}
+
+pub(crate) fn take_snapshot(cache: &Path, slot: usize) -> Option<postings::Snapshot> {
+    SESSION.with(|s| {
+        let mut session = s.borrow_mut();
+        let active = session.as_mut().filter(|x| x.cache == cache)?;
+        active.snapshots[slot].take()
+    })
+}
+pub(crate) fn return_snapshot(cache: &Path, slot: usize, data: postings::Snapshot) {
+    SESSION.with(|s| {
+        if let Some(active) = s.borrow_mut().as_mut().filter(|x| x.cache == cache) {
+            active.snapshots[slot] = Some(data);
+        }
+    });
+}
+
+// The caller promises an immutable catalog only with --stable-index.
+// Returning the bytes to their stream releases them with the stream guard.
+pub(crate) fn take_graph(cache: &Path, backend: usize) -> Option<ann::GraphPage> {
+    SESSION.with(|s| {
+        let mut guard = s.borrow_mut();
+        let active = guard.as_mut().filter(|v| v.cache == cache)?;
+        active.graph_pages.as_mut()?[backend].take()
+    })
+}
+pub(crate) fn put_graph(cache: &Path, backend: usize, page: ann::GraphPage) {
+    SESSION.with(|s| {
+        if let Some(active) = s.borrow_mut().as_mut().filter(|v| v.cache == cache)
+            && let Some(pages) = &mut active.graph_pages
+        {
+            pages[backend] = Some(page);
+        }
+    })
+}
+
+pub(crate) fn take_vectors(cache: &Path) -> Option<native::Vectors> {
+    SESSION.with(|s| {
+        s.borrow_mut()
+            .as_mut()
+            .filter(|active| active.cache == cache)?
+            .vectors
+            .as_mut()
+            .map(std::mem::take)
+    })
+}
+pub(crate) fn put_vectors(cache: &Path, v: native::Vectors) {
+    SESSION.with(|s| {
+        if let Some(active) = s
+            .borrow_mut()
+            .as_mut()
+            .filter(|a| a.cache == cache && a.validated.is_some())
+        {
+            active.vectors = Some(v);
+        }
+    });
+}
+pub fn streaming() -> bool {
+    SESSION.with(|s| s.borrow().is_some())
+}
+pub struct StreamGuard;
+pub fn validated(root: &Path) -> bool {
+    SESSION.with(|s| {
+        s.borrow()
+            .as_ref()
+            .and_then(|x| x.validated.as_ref())
+            .is_some_and(|roots| roots.contains(root))
+    })
+}
+pub fn remember(root: &Path) {
+    SESSION.with(|s| {
+        if let Some(roots) = s.borrow_mut().as_mut().and_then(|x| x.validated.as_mut())
+            && !roots.contains(root)
+        {
+            roots.insert(root.to_owned());
+        }
+    });
+}
+pub fn stream(cache: &Path, stable: bool) -> StreamGuard {
+    SESSION.with(|s| {
+        *s.borrow_mut() = Some(Session {
+            cache: cache.to_owned(),
+            idle: [None, None, None],
+            snapshots: [None, None],
+            vectors: stable.then(native::Vectors::default),
+            graph_pages: stable.then_some([None, None]),
+            validated: stable.then(std::collections::HashSet::new),
+        })
+    });
+    StreamGuard
+}
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        SESSION.with(|s| *s.borrow_mut() = None);
+    }
+}
+
+pub struct Database {
+    conn: Option<Connection>,
+    slot: Option<usize>,
+}
+impl std::ops::Deref for Database {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().unwrap()
+    }
+}
+impl std::ops::DerefMut for Database {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().unwrap()
+    }
+}
+impl Drop for Database {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot
+            && self.is_autocommit()
+        {
+            SESSION.with(|s| {
+                if let Some(session) = s.borrow_mut().as_mut() {
+                    session.idle[slot] = self.conn.take();
+                }
+            });
+        }
+    }
+}
+
+fn checkout(
+    cache: &Path,
+    slot: usize,
+    create: impl FnOnce() -> Result<Connection>,
+) -> Result<Database> {
+    let cached = SESSION.with(|s| {
+        let mut session = s.borrow_mut();
+        let session = session.as_mut().filter(|v| v.cache == cache)?;
+        Some(session.idle[slot].take())
+    });
+    let slot = cached.as_ref().map(|_| slot);
+    let conn = match cached.flatten() {
+        Some(c) => c,
+        None => create()?,
+    };
+    Ok(Database {
+        conn: Some(conn),
+        slot,
+    })
+}
+
+pub fn reader(cache: &Path) -> Result<Database> {
+    checkout(cache, 0, || {
+        let db = Connection::open_with_flags(
+            cache.join("search.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(std::time::Duration::from_millis(200))?;
+        db.pragma_update(None, "trusted_schema", false)?;
+        db.pragma_update(None, "mmap_size", 64 * 1024 * 1024)?;
+        Ok(db)
+    })
+}
+
+pub(crate) fn remote(cache: &Path) -> Result<Database> {
+    checkout(cache, 2, || {
+        fs::create_dir_all(cache)?;
+        let db = Connection::open(cache.join("remote.sqlite3"))?;
+        db.busy_timeout(std::time::Duration::from_millis(200))?;
+        // These are disposable vectors. As with search.sqlite3, keep
+        // transactions short and avoid a journal file and fsync per batch.
+        db.execute_batch(
+            "PRAGMA trusted_schema=OFF;
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            CREATE TABLE IF NOT EXISTS vectors(
+                digest BLOB PRIMARY KEY, vector BLOB NOT NULL
+            ) WITHOUT ROWID;",
+        )?;
+        Ok(db)
+    })
+}
+
+pub fn open(cache: &Path) -> Result<Database> {
+    checkout(cache, 1, || initialize(cache))
+}
+
+fn initialize(cache: &Path) -> Result<Connection> {
     fs::create_dir_all(cache)?;
     let db = Connection::open(cache.join("search.sqlite3"))?;
     db.busy_timeout(std::time::Duration::from_millis(200))?;
@@ -29,6 +224,7 @@ pub fn open(cache: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS decisions_v2(digest BLOB PRIMARY KEY, created INTEGER NOT NULL, answer TEXT NOT NULL) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS decision_age ON decisions_v2(created DESC,digest);
         CREATE TABLE IF NOT EXISTS graphs_v1(slot INTEGER PRIMARY KEY, digest BLOB NOT NULL, members BLOB NOT NULL, graph BLOB NOT NULL, checksum BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS query_order_v1(model TEXT, slot TEXT, seq INTEGER NOT NULL, PRIMARY KEY(model,slot)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS vectors_v1(model TEXT, slot TEXT, digest BLOB NOT NULL, vector BLOB NOT NULL,
             PRIMARY KEY(model,slot)) WITHOUT ROWID;")?;
     Ok(db)

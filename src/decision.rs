@@ -1,7 +1,39 @@
 //! Routing sends only the query. The separate opt-in evidence judge also receives an excerpt.
 use super::*;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+// Runtime-only. Neither a settings file nor a cached verdict can disable the
+// timeout for later invocations. Keep local-only paths free of HTTP clients.
+static WAIT_FOR_MODELS: OnceLock<()> = OnceLock::new();
+
+pub(super) fn wait_for_models() {
+    WAIT_FOR_MODELS.get_or_init(|| ());
+}
+
+// Never persist this per-invocation choice in settings, and never let
+// a replay attempt contact a decision provider on a miss.
+static CACHE_ONLY: OnceLock<()> = OnceLock::new();
+pub(super) fn use_cached_decisions() {
+    CACHE_ONLY.get_or_init(|| ());
+}
+pub(super) fn cache_only() -> bool {
+    CACHE_ONLY.get().is_some()
+}
+
+fn gateway() -> &'static ureq::Agent {
+    static CLIENT: OnceLock<ureq::Agent> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .proxy(None)
+            .max_idle_connections(2)
+            .max_idle_connections_per_host(1)
+            .build()
+            .into()
+    })
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -288,9 +320,18 @@ impl Plan {
         }
     }
 }
-fn connection() -> Result<(String, String)> {
+fn connection() -> Result<(String, Option<String>)> {
     let base = env::var("LITELLM_BASE_URL").context("missing LITELLM_BASE_URL")?;
     let url = base.trim().trim_end_matches('/').trim_end_matches("/v1");
+    validate_base(url)?;
+    if cache_only() {
+        return Ok((url.into(), None));
+    }
+    let key = env::var("LITELLM_API_KEY").context("missing LITELLM_API_KEY")?;
+    ensure!(!key.trim().is_empty(), "empty LITELLM_API_KEY");
+    Ok((url.into(), Some(key)))
+}
+pub(crate) fn validate_base(url: &str) -> Result<()> {
     let uri = url
         .parse::<ureq::http::Uri>()
         .map_err(|_| anyhow::anyhow!("invalid gateway URL"))?;
@@ -301,19 +342,28 @@ fn connection() -> Result<(String, String)> {
             && !url.contains(['@', '#']),
         "invalid gateway URL"
     );
-    let key = env::var("LITELLM_API_KEY").context("missing LITELLM_API_KEY")?;
-    ensure!(!key.trim().is_empty(), "empty LITELLM_API_KEY");
-    Ok((url.into(), key))
+    Ok(())
 }
 fn post(url: &str, key: &str, body: &Value, timeout_ms: u64) -> Result<Value> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .max_redirects(0)
-        .proxy(None)
-        .timeout_global(Some(Duration::from_millis(timeout_ms)))
-        .build()
-        .into();
-    let mut resp = agent
+    ensure!(!cache_only(), "live decisions disabled");
+    post_limited(url, key, body, timeout_ms, 65536)
+}
+pub(crate) fn post_limited<T: serde::de::DeserializeOwned>(
+    url: &str,
+    key: &str,
+    body: &Value,
+    timeout_ms: u64,
+    max: u64,
+) -> Result<T> {
+    // Reuse a connection on a stream or between embedding batches. The key,
+    // timeout and response limit belong to one request, never to the pool.
+    let wait = WAIT_FOR_MODELS.get().is_some()
+        || env::var_os("OKCTX_NO_MODEL_TIMEOUT").is_some_and(|v| v == "1");
+    let mut resp = gateway()
         .post(url)
+        .config()
+        .timeout_global((!wait).then_some(Duration::from_millis(timeout_ms)))
+        .build()
         .header("Authorization", format!("Bearer {key}"))
         .send_json(body)
         .map_err(|e| match e {
@@ -324,12 +374,16 @@ fn post(url: &str, key: &str, body: &Value, timeout_ms: u64) -> Result<Value> {
     ensure!(resp.status().is_success(), "unexpected HTTP status");
     resp.body_mut()
         .with_config()
-        .limit(65536)
+        .limit(max)
         .read_json()
         .map_err(|_| anyhow::anyhow!("invalid gateway response"))
 }
-/// Only invoked by an explicit --evidence jev. Do not persist the excerpt or response.
-pub fn sufficient(query: &str, body: &str) -> Result<(bool, f64)> {
+/// Explicit jev/gated only. Gated caches the verdict and probability, never the excerpt.
+pub fn sufficient(
+    query: &str,
+    body: &str,
+    memo: Option<(&Path, bool)>,
+) -> Result<Option<(bool, f64, bool)>> {
     let (base, key) = connection()?;
     ensure!(query.chars().count() <= 1024, "query too long");
     let state =
@@ -340,7 +394,17 @@ pub fn sufficient(query: &str, body: &str) -> Result<(bool, f64)> {
             "no":"A necessary fact is missing, ambiguous, contradictory or only mentioned as a topic."
         }}
     }});
-    let reply = post(&format!("{base}/v1/systemone"), &key, &req, 4000)?;
+    let url = format!("{base}/v1/systemone");
+    let hash = blake3::hash(&serde_json::to_vec(&("sufficient-v1", &url, &req))?);
+    if let Some((dir, false)) = memo
+        && let Some((stop, prob)) = cached_value::<(bool, f64)>(dir, &hash)
+        && (0.0..=1.0).contains(&prob)
+        && (!stop || prob >= 0.85)
+    {
+        return Ok(Some((stop, prob, true)));
+    }
+    let Some(key) = key else { return Ok(None) };
+    let reply = post(&url, &key, &req, 4000)?;
     let answer = &reply["answers"]["sufficient"];
     let choice = answer["choice"].as_str().context("missing verdict")?;
     ensure!(matches!(choice, "yes" | "no"), "invalid verdict");
@@ -348,16 +412,28 @@ pub fn sufficient(query: &str, body: &str) -> Result<(bool, f64)> {
         .as_f64()
         .context("missing probability")?;
     ensure!((0.0..=1.0).contains(&prob), "invalid probability");
-    Ok((choice == "yes" && prob >= 0.85, prob))
+    let stop = choice == "yes" && prob >= 0.85;
+    if let Some((dir, _)) = memo {
+        let _ = remember(dir, &hash, &(stop, prob));
+    }
+    Ok(Some((stop, prob, false)))
 }
 
 fn cached_answer(cache: &Path, hash: &blake3::Hash) -> Option<Answer> {
+    cached_value::<Answer>(cache, hash).filter(|a| {
+        matches!(a.route, Mode::Bm25 | Mode::Semantic | Mode::Hybrid)
+            && matches!(a.depth.as_str(), "single" | "multi")
+            && (0.0..=1.0).contains(&a.probability)
+            && (0.0..=1.0).contains(&a.depth_probability)
+    })
+}
+fn cached_value<T: serde::de::DeserializeOwned>(cache: &Path, hash: &blake3::Hash) -> Option<T> {
     let db = store::open(cache).ok()?;
     let raw:String=db.query_row("SELECT answer FROM decisions_v2 WHERE digest=? AND unixepoch()-created BETWEEN 0 AND 3599",[hash.as_bytes().as_slice()],|r|r.get(0)).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
-fn remember(cache: &Path, hash: &blake3::Hash, answer: &Answer) -> Result<()> {
+fn remember(cache: &Path, hash: &blake3::Hash, answer: &impl Serialize) -> Result<()> {
     let mut db = store::open(cache)?;
     let tx = db.transaction()?;
     tx.execute_batch("DELETE FROM decisions_v2 WHERE created <= unixepoch()-3600 OR created>unixepoch();
@@ -371,7 +447,13 @@ fn remember(cache: &Path, hash: &blake3::Hash, answer: &Answer) -> Result<()> {
 }
 
 impl Router {
-    fn ask(&self, q: &str, cache: &Path, refresh: bool) -> Result<(Answer, &'static str)> {
+    fn ask(
+        &self,
+        q: &str,
+        cache: &Path,
+        refresh: bool,
+        prepare: Option<&mut dyn FnMut()>,
+    ) -> Result<Option<(Answer, &'static str)>> {
         ensure!(
             !q.trim().is_empty() && q.chars().count() <= 1024,
             "expected 1..1024 query characters"
@@ -381,14 +463,41 @@ impl Router {
         let url = format!("{base}/v1/{endpoint}");
         let hash = blake3::hash(&serde_json::to_vec(&(&url, &body))?);
         if !refresh && let Some(answer) = cached_answer(cache, &hash) {
-            return Ok((answer, "cache"));
+            return Ok(Some((answer, "cache")));
         }
+        let Some(key) = key else { return Ok(None) };
         // Never keep a transaction open over the network.
-        let answer = Answer::parse(&post(&url, &key, &body, self.timeout_ms)?, self.alias())?;
+        // Only a live, authorized request can start optional CPU work. The stream
+        // thread owns ONNX. The scoped worker borrows only the HTTP request.
+        let send = || post(&url, &key, &body, self.timeout_ms);
+        let response = if let Some(prepare) = prepare {
+            std::thread::scope(|scope| {
+                let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, send) else {
+                    return send();
+                };
+                prepare();
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("routing worker failed"))?
+            })?
+        } else {
+            send()?
+        };
+        let answer = Answer::parse(&response, self.alias())?;
         let _ = remember(cache, &hash, &answer);
-        Ok((answer, "live"))
+        Ok(Some((answer, "live")))
     }
     pub fn plan(&self, q: &str, cache: &Path, refresh: bool, default: Mode) -> Plan {
+        self.plan_with(q, cache, refresh, default, None)
+    }
+    pub fn plan_with(
+        &self,
+        q: &str,
+        cache: &Path,
+        refresh: bool,
+        default: Mode,
+        prepare: Option<&mut dyn FnMut()>,
+    ) -> Plan {
         let start = Instant::now();
         let mut p = Plan {
             provider: self.provider,
@@ -407,8 +516,12 @@ impl Router {
             return p;
         }
         if self.provider != Provider::Off {
-            match self.ask(q, cache, refresh) {
-                Ok((a, source)) => {
+            match self.ask(q, cache, refresh, prepare) {
+                Ok(None) => {
+                    p.source = "cache_miss";
+                    p.reason = Some("live_decisions_disabled".into());
+                }
+                Ok(Some((a, source))) => {
                     p.source = source;
                     if a.probability >= self.threshold {
                         p.mode = a.route;
@@ -436,6 +549,26 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_speculative_cpu_work_when_a_decision_stays_local() {
+        let mut called = false;
+        for provider in [Provider::Jev, Provider::Off] {
+            let router = Router {
+                provider,
+                ..Default::default()
+            };
+            let plan = router.plan_with(
+                "Cargo.lock",
+                Path::new("."),
+                false,
+                Mode::Adaptive,
+                Some(&mut || called = true),
+            );
+            assert!(matches!(plan.source, "local" | "off"));
+        }
+        assert!(!called);
+    }
+
     #[test]
     fn local_jev_shortcuts_are_literal_only() {
         let router = Router {
@@ -487,6 +620,16 @@ mod tests {
         assert!(cached_answer(&path, &a).is_none());
     }
     #[test]
+    fn verdict_cache_does_not_cross_route_or_input_boundaries() {
+        let path = PathBuf::from(format!("target/decision-verdict-{}", std::process::id()));
+        let key = blake3::hash(b"example1");
+        remember(&path, &key, &(true, 0.91)).unwrap();
+        assert!(cached_answer(&path, &key).is_none());
+        assert_eq!(cached_value::<(bool, f64)>(&path, &key), Some((true, 0.91)));
+        assert!(cached_value::<(bool, f64)>(&path, &blake3::hash(b"example2")).is_none());
+        assert!(serde_json::from_str::<Mode>(r#""remote""#).is_err());
+    }
+    #[test]
     fn provider_contracts() {
         for (provider, alias) in [
             (Provider::Openai, "gpt-6-luna"),
@@ -528,6 +671,62 @@ mod tests {
         assert!(Answer::parse(&v, "jev-latest").is_err());
         assert!(Answer::parse(&json!({}), "jev-latest").is_err());
     }
+    #[test]
+    fn pooled_connections_keep_auth_and_limits_per_request() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            for (path, key) in [("embeddings", "embed-only"), ("systemone", "judge-only")] {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                assert!(header.starts_with(&format!("POST /v1/{path} ")));
+                let mut len = None;
+                let mut auth = Vec::new();
+                loop {
+                    header.clear();
+                    assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    let (name, value) = header.split_once(':').unwrap();
+                    if name.eq_ignore_ascii_case("content-length") {
+                        len = Some(value.trim().parse().unwrap());
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        auth.push(value.trim().to_owned());
+                    }
+                }
+                assert_eq!(auth, [format!("Bearer {key}")]);
+                reader.read_exact(&mut vec![0u8; len.unwrap()]).unwrap();
+                let body = r#"{"served":true}"#;
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let data = post_limited::<Value>(
+            &format!("{url}/v1/embeddings"),
+            "embed-only",
+            &json!({"x":1}),
+            3000,
+            512,
+        )
+        .unwrap();
+        assert_eq!(data["served"], true);
+        // The second response exceeds its own byte limit on the same socket.
+        let err = post_limited::<Value>(
+            &format!("{url}/v1/systemone"),
+            "judge-only",
+            &json!({"x":2}),
+            3000,
+            4,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "invalid gateway response");
+        server.join().unwrap();
+    }
+
     #[test]
     fn http_faults() {
         use std::{

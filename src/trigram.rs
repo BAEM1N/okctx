@@ -110,9 +110,10 @@ pub(super) fn lookup(
     grams.sort_unstable();
     grams.dedup();
     {
-        let mut segments = tx.prepare("SELECT id,width FROM trigram_segments WHERE bundle=?")?;
+        let mut segments =
+            tx.prepare_cached("SELECT id,width FROM trigram_segments WHERE bundle=?")?;
         let mut rows = segments.query([bundle])?;
-        let mut path = tx.prepare(
+        let mut path = tx.prepare_cached(
             "SELECT d.path FROM trigram_docs t JOIN docs_v2 d ON d.id=t.doc
             WHERE t.bundle=? AND t.segment=? AND t.slot=?",
         )?;
@@ -152,7 +153,7 @@ pub(super) fn lookup(
                 }
             }
         }
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT d.path,t.doc,g.bits FROM trigram_docs t JOIN docs_v2 d ON d.id=t.doc
           LEFT JOIN grep_v1 g ON g.doc=t.doc WHERE t.bundle=? AND t.segment IS NULL",
         )?;

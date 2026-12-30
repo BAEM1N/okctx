@@ -7,11 +7,33 @@ use unicode_normalization::UnicodeNormalization;
 pub enum Mode {
     /// Rank at most 32 lexical candidates (or the requested limit) with the local encoder
     Cascade,
+    /// Resolve a unique exact label first, then embed at most max(8, limit) lexical candidates locally
+    Staged,
+    /// Send query and up to 32 candidate titles/descriptions to the configured embedding API
+    #[serde(skip_deserializing)]
+    Remote,
     /// Route exact labels locally, identifiers to hybrid, and prose to semantic search
     Adaptive,
     Hybrid,
     Bm25,
     Semantic,
+}
+
+fn pool(settings: &Settings, limit: usize) -> usize {
+    match settings.mode {
+        Mode::Remote => usize::from(settings.remote_candidates.unwrap_or(32)),
+        Mode::Staged => limit.max(8),
+        _ => limit.max(32),
+    }
+}
+
+fn exact_label(hits: &[Hit], query: &str) -> Option<usize> {
+    let mut labels = hits
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.meta.title.eq_ignore_ascii_case(query.trim()));
+    let (i, _) = labels.next()?;
+    labels.next().is_none().then_some(i)
 }
 
 pub fn tokens(s: &str) -> Vec<String> {
@@ -56,8 +78,14 @@ pub(super) fn visit(hit: &Hit, mut f: impl FnMut(String, f32)) -> usize {
 }
 
 pub(super) fn weight(n: f32, df: f32, avg: f32, len: usize, f: f32) -> f32 {
+    weighted_tf(weight_factor(n, df), avg, len, f)
+}
+pub(super) fn weight_factor(n: f32, df: f32) -> f32 {
+    ((n + 1.) / (df + 0.5)).ln() * 2.2
+}
+pub(super) fn weighted_tf(factor: f32, avg: f32, len: usize, f: f32) -> f32 {
     let norm = 1.2 * (0.25 + 0.75 * len as f32 / avg);
-    ((n + 1.) / (df + 0.5)).ln() * 2.2 * f / (f + norm)
+    factor * f / (f + norm)
 }
 
 pub(super) fn scan(hits: &[Hit], terms: &BTreeSet<String>) -> Vec<f32> {
@@ -119,8 +147,21 @@ pub fn cached_cascade(
     explain: bool,
     rerank: bool,
 ) -> Result<Option<Vec<Hit>>> {
-    let Ok(hits) = postings::shortlist(local, global, scope, cache, query, limit.max(32), explain)
-    else {
+    if settings.mode == Mode::Remote {
+        ensure!(
+            !rerank && limit <= 32,
+            "remote requires a limit <= 32 and no --rerank"
+        );
+    }
+    let Ok(mut hits) = postings::shortlist(
+        local,
+        global,
+        scope,
+        cache,
+        query,
+        pool(settings, limit),
+        explain,
+    ) else {
         return Ok(None);
     };
     if explain {
@@ -129,30 +170,87 @@ pub fn cached_cascade(
     if hits.is_empty() {
         return Ok(Some(hits));
     }
+    if settings.mode == Mode::Staged
+        && limit == 1
+        && let Some(i) = exact_label(&hits, query)
+    {
+        if explain {
+            eprintln!("staged exact label");
+        }
+        return Ok(Some(vec![hits.swap_remove(i)]));
+    }
     let mut dense = settings.clone();
+    if settings.mode == Mode::Remote {
+        // The SQLite shortlist already applied lexical ranking.
+
+        return remote::rerank(
+            hits,
+            query,
+            cache,
+            limit,
+            settings.remote_candidates,
+            explain,
+            false,
+        )
+        .map(Some);
+    }
     dense.mode = Mode::Semantic;
     rank(
-        hits, query, cache, dense, explain, limit, false, false, false, rerank,
+        hits,
+        query,
+        cache,
+        dense,
+        Options {
+            explain,
+            limit,
+            refresh: false,
+            auto: false,
+            rrf: false,
+            rerank,
+        },
+        None,
     )
     .map(Some)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Options {
+    pub explain: bool,
+    pub limit: usize,
+    pub refresh: bool,
+    pub auto: bool,
+    pub rrf: bool,
+    pub rerank: bool,
+}
 pub fn rank(
     mut hits: Vec<Hit>,
     query: &str,
     cache: &Path,
     mut settings: Settings,
-    explain: bool,
-    limit: usize,
-    refresh: bool,
-    auto: bool,
-    rrf: bool,
-    rerank: bool,
+    options: Options,
+    prepared: Option<native::PreparedQuery>,
 ) -> Result<Vec<Hit>> {
+    let Options {
+        explain,
+        limit,
+        refresh,
+        auto,
+        rrf,
+        rerank,
+    } = options;
     let mut result = vec![];
     let terms: BTreeSet<_> = tokens(query).into_iter().collect();
     ensure!(!terms.is_empty(), "no searchable terms");
-    if settings.mode == Mode::Cascade {
+    let remote = settings.mode == Mode::Remote;
+    if remote {
+        ensure!(
+            !settings.exact && !rrf && !rerank && limit <= 32,
+            "remote requires a limit <= 32 and no --exact, --rrf or --rerank"
+        );
+    }
+    let source_mode = settings.mode;
+    if matches!(source_mode, Mode::Cascade | Mode::Remote | Mode::Staged) {
+        let candidates = pool(&settings, limit);
         settings.mode = Mode::Semantic;
         if !settings.exact {
             let bm = postings::scores(&hits, &terms, cache, explain)
@@ -163,7 +261,7 @@ pub fn rank(
                 .filter(|(_, s)| *s > 0.)
                 .map(|(i, s)| (s, 0., 0., i))
                 .collect();
-            top_scores(&mut selected, limit.max(32));
+            top_scores(&mut selected, candidates);
             if explain {
                 eprintln!("cascade candidates={}/{}", selected.len(), hits.len());
             }
@@ -171,10 +269,30 @@ pub fn rank(
                 .into_iter()
                 .map(|row| std::mem::take(&mut hits[row.3]))
                 .collect();
+            if source_mode == Mode::Staged
+                && limit == 1
+                && let Some(i) = exact_label(&hits, query)
+            {
+                if explain {
+                    eprintln!("staged exact label");
+                }
+                return Ok(vec![hits.swap_remove(i)]);
+            }
             if hits.is_empty() {
                 return Ok(vec![]);
             }
         }
+    }
+    if remote {
+        return remote::rerank(
+            hits,
+            query,
+            cache,
+            limit,
+            settings.remote_candidates,
+            explain,
+            refresh,
+        );
     }
     let mut mode = settings.mode;
     let adaptive = mode == Mode::Adaptive;
@@ -193,9 +311,7 @@ pub fn rank(
     let sims = if mode == Mode::Bm25 {
         vec![0.; hits.len()]
     } else {
-        match native::similarities(
-            &hits, query, cache, &settings, refresh, explain, limit, &scores,
-        ) {
+        match native::similarities(&hits, query, cache, &settings, options, &scores, prepared) {
             Ok(v) => v,
             Err(e) if (auto || adaptive) && !settings.exact => {
                 eprintln!("Embedding unavailable ({e}), using BM25");
@@ -213,7 +329,9 @@ pub fn rank(
     for (index, (sim, bm)) in sims.into_iter().zip(scores).enumerate() {
         let bm = if mode == Mode::Semantic { 0. } else { bm };
         let score = match mode {
-            Mode::Adaptive | Mode::Cascade => unreachable!("route resolved before scoring"),
+            Mode::Adaptive | Mode::Cascade | Mode::Remote | Mode::Staged => {
+                unreachable!("route resolved before scoring")
+            }
             Mode::Bm25 => bm,
             Mode::Semantic => sim,
             Mode::Hybrid => 0.25 * bm / (bm + 3.) + sim.max(0.),
