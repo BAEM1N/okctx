@@ -9,7 +9,7 @@ thread_local! {
 }
 struct Session {
     cache: PathBuf,
-    idle: [Option<Connection>; 3],
+    idle: [Option<Pooled>; 3],
     snapshots: [Option<postings::Snapshot>; 2],
     vectors: Option<native::Vectors>,
     graph_pages: Option<[Option<ann::GraphPage>; 2]>,
@@ -189,19 +189,38 @@ impl Drop for StreamGuard {
     }
 }
 
+// A data_version is meaningful on one SQLite connection only. Keep the
+// directory with its read-only connection even while it is checked out.
+struct Pooled {
+    db: Connection,
+    paths: Option<Box<path_index::DirectoryCache>>,
+}
 pub struct Database {
-    conn: Option<Connection>,
+    conn: Option<Pooled>,
     slot: Option<usize>,
+}
+impl Database {
+    pub(crate) fn tree_read(
+        &mut self,
+    ) -> Result<(
+        rusqlite::Transaction<'_>,
+        Option<&mut path_index::DirectoryCache>,
+    )> {
+        let pooled = self.conn.as_mut().unwrap();
+        let paths = (self.slot == Some(0))
+            .then(|| pooled.paths.get_or_insert_with(Default::default).as_mut());
+        Ok((pooled.db.transaction()?, paths))
+    }
 }
 impl std::ops::Deref for Database {
     type Target = Connection;
     fn deref(&self) -> &Connection {
-        self.conn.as_ref().unwrap()
+        &self.conn.as_ref().unwrap().db
     }
 }
 impl std::ops::DerefMut for Database {
     fn deref_mut(&mut self) -> &mut Connection {
-        self.conn.as_mut().unwrap()
+        &mut self.conn.as_mut().unwrap().db
     }
 }
 impl Drop for Database {
@@ -231,7 +250,10 @@ fn checkout(
     let slot = cached.as_ref().map(|_| slot);
     let conn = match cached.flatten() {
         Some(c) => c,
-        None => create()?,
+        None => Pooled {
+            db: create()?,
+            paths: None,
+        },
     };
     Ok(Database {
         conn: Some(conn),

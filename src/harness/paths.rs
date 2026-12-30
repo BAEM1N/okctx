@@ -112,10 +112,22 @@ impl<'a> Filter<'a> {
             return Ok(None);
         };
         let max = r.limit.unwrap_or(5) as usize + 1;
-        if self.low.is_empty()
-            && (needle.len() > 4 || r.count || max.saturating_add(r.offset) > PROBE)
-        {
-            return Ok(None);
+        if needle.len() > 4 || r.count || max.saturating_add(r.offset) > PROBE {
+            // A scoped rare query on a large folder should not decode a
+            // prefix of 65 text rows before doing the real search.
+            if self.low.is_empty()
+                || db
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM docs_v2 INDEXED BY docs_path_lengths
+                 WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<coalesce(?,x'')
+                 ORDER BY path LIMIT 1 OFFSET ?)",
+                    )?
+                    .query_row(params![bundle, self.low, self.high, PROBE as i64], |row| {
+                        row.get::<_, bool>(0)
+                    })?
+            {
+                return Ok(None);
+            }
         }
         let mut stmt=db.prepare_cached("SELECT path FROM docs_v2 INDEXED BY docs_path_lengths
             WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<coalesce(?,x'') ORDER BY path LIMIT ?")?;
@@ -154,7 +166,7 @@ impl<'a> Filter<'a> {
     fn packed(
         &self,
         r: &Request,
-        db: &Connection,
+        index: &mut path_index::Reader<'_>,
         keys: &[(&str, i64)],
     ) -> Result<Option<Vec<Value>>> {
         let Some(needle) = self.contains else {
@@ -165,8 +177,7 @@ impl<'a> Filter<'a> {
         let mut report = path_index::Scan::default();
         let mut out = Vec::new();
         for &(scope, bundle) in keys {
-            let Some(scan) = path_index::scan(
-                db,
+            let Some(scan) = index.scan(
                 bundle,
                 &self.low,
                 self.high.as_deref(),
@@ -206,12 +217,19 @@ impl<'a> Filter<'a> {
         }
         Ok(Some(out))
     }
-    fn page(&self, r: &Request, db: &Connection, keys: &[(&str, i64)]) -> Result<Vec<Value>> {
+    fn page(
+        &self,
+        r: &Request,
+        db: &Connection,
+        keys: &[(&str, i64)],
+        directories: Option<&mut path_index::DirectoryCache>,
+    ) -> Result<Vec<Value>> {
         ensure!(i64::try_from(r.offset).is_ok(), "offset too large");
         if let Some(page) = self.nearby(r, db, keys)? {
             return Ok(page);
         }
-        if let Ok(Some(page)) = self.packed(r, db, keys) {
+        let mut index = path_index::Reader::new(db, directories);
+        if let Ok(Some(page)) = self.packed(r, &mut index, keys) {
             return Ok(page);
         }
         // The index covers path, bundle and the live-document predicate.
@@ -220,10 +238,9 @@ impl<'a> Filter<'a> {
         const COND:&str=" FROM docs_v2 INDEXED BY docs_path_lengths
          WHERE bundle=?1 AND meta IS NOT NULL AND path>=?2 AND path<coalesce(?3,x'')
          AND (?4 IS NULL OR instr(CASE WHEN ?2='' THEN path ELSE substr(path,length(?2)+1) END,?4)>0)";
-        let count = |id: i64| -> Result<i64> {
+        let mut count = |id: i64| -> Result<i64> {
             if self.contains.is_none()
-                && let Ok(Some(n)) =
-                    path_index::prefix_count(db, id, &self.low, self.high.as_deref())
+                && let Ok(Some(n)) = index.prefix_count(id, &self.low, self.high.as_deref())
             {
                 if r.explain {
                     eprintln!("sqlite paths: counted interior pages");
@@ -288,7 +305,7 @@ pub(super) fn find(r: &Request, selection: postings::Selection<'_>) -> Result<Va
         selection.cache,
         selection.format,
         r.refresh,
-        |db, keys| filter.page(r, db, keys),
+        |db, keys, paths| filter.page(r, db, keys, paths),
     )?;
     if r.explain {
         eprintln!(

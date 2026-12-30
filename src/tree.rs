@@ -99,7 +99,7 @@ pub fn page(
         eprintln!("No bundle found. Run okctx paths.");
         return show(vec![], under, window.0, window.1);
     }
-    match snapshot(&bundles, cache, format, refresh, |db, keys| {
+    match snapshot(&bundles, cache, format, refresh, |db, keys, _| {
         page_in_snapshot(db, keys, relative, window)
     }) {
         Ok(v) => Ok(v),
@@ -123,7 +123,11 @@ pub(crate) fn snapshot<T>(
     cache: &Path,
     format: Format,
     refresh: bool,
-    read: impl FnOnce(&rusqlite::Connection, &[(&str, i64)]) -> Result<T>,
+    read: impl FnOnce(
+        &rusqlite::Connection,
+        &[(&str, i64)],
+        Option<&mut path_index::DirectoryCache>,
+    ) -> Result<T>,
 ) -> Result<T> {
     use rusqlite::{OptionalExtension, params};
     let mut db = if refresh {
@@ -133,7 +137,7 @@ pub(crate) fn snapshot<T>(
     };
     for pass in 0..=1 {
         if let Some(conn) = db.as_mut() {
-            let tx = conn.transaction()?;
+            let (tx, paths) = conn.tree_read()?;
             let mut keys = Vec::with_capacity(bundles.len());
             {
                 let mut state = tx.prepare_cached(
@@ -152,7 +156,7 @@ pub(crate) fn snapshot<T>(
                 }
             }
             if keys.len() == bundles.len() {
-                let out = read(&tx, &keys)?;
+                let out = read(&tx, &keys, paths)?;
                 tx.commit()?;
                 for (_, root) in bundles {
                     store::remember(root);

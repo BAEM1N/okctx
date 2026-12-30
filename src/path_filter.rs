@@ -48,6 +48,23 @@ fn build(tag: &[u8], data: &[u8]) -> [u8; STORED] {
     stamp.copy_from_slice(checksum(tag, bits).as_bytes());
     stored
 }
+pub(super) const SIZE: usize = BYTES;
+
+// A session stores only the payload of a validated mask. A failed check
+// means the page stays eligible and any count falls back to SQLite.
+pub(super) struct Verified {
+    data: Box<[u8]>,
+    pub count: i64,
+}
+impl Verified {
+    pub fn read(tag: &[u8], stored: &[u8]) -> Option<Self> {
+        let count = cardinality(tag, stored)?;
+        Some(Self {
+            data: stored[32..32 + BYTES].into(),
+            count,
+        })
+    }
+}
 pub(super) fn cardinality(tag: &[u8], stored: &[u8]) -> Option<i64> {
     if stored.len() != STORED || tag.len() != 32 {
         return None;
@@ -122,10 +139,15 @@ impl Probe {
             return false;
         }
         let (stamp, bits) = stored.split_at(32);
+        self.missing(bits) && stamp == checksum(tag, bits).as_bytes()
+    }
+    fn missing(&self, bits: &[u8]) -> bool {
         self.bits[..self.len]
             .iter()
             .any(|&i| bits[i / 8] & (1 << (i % 8)) == 0)
-            && stamp == checksum(tag, bits).as_bytes()
+    }
+    pub(super) fn rejects(&self, mask: &Verified) -> bool {
+        self.missing(&mask.data)
     }
 }
 

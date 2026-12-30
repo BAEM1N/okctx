@@ -245,6 +245,76 @@ fn incremental_pages_are_exact_across_boundaries_and_visibility_changes() {
 }
 
 #[test]
+fn stream_invalidates_path_headers_between_external_commits() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let p = Project::new("path-commits");
+    for i in 0..1300 {
+        p.put(
+            &format!("okf/alpha/{i:04}-abcdefghijklmnopqrstuvwxyz.md"),
+            NOTE,
+        );
+    }
+    p.put("okf/alpha/old-file.md", NOTE);
+    p.put("okf/beta/existing.md", NOTE);
+    let warm = p.json(&["watch", "--once", "--warm"]);
+    assert!(warm["path_pages"].as_u64().unwrap() >= 2);
+    let mut child = p
+        .command()
+        .args(["context", "-", "--stream"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    {
+        let mut check = |q: &str, kind: &str, count: usize| {
+            writeln!(stdin, "{}", json!({"query":q,"path":kind,"count":true})).unwrap();
+            stdin.flush().unwrap();
+            let mut line = String::new();
+            assert!(stdout.read_line(&mut line).unwrap() > 0);
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"kind":"count","rows":[[count]]}),
+                "{q}"
+            );
+        };
+        check("old-file", "contains", 1);
+        check("new-file", "contains", 0);
+        check("alpha/", "prefix", 1301);
+        // Same lengths, same number of pages. Byte and size checks alone
+        // cannot reject the old directory.
+        fs::rename(
+            p.path("okf/alpha/old-file.md"),
+            p.path("okf/alpha/new-file.md"),
+        )
+        .unwrap();
+        p.json(&["watch", "--once"]);
+        check("new-file", "contains", 1);
+        check("old-file", "contains", 0);
+        fs::remove_file(p.path("okf/alpha/new-file.md")).unwrap();
+        p.put("okf/beta/another-file.md", NOTE);
+        p.json(&["watch", "--once"]);
+        check("alpha/", "prefix", 1300);
+        check("new-file", "contains", 0);
+        check("another-file", "contains", 1);
+
+        // A writer can also invalidate the optional index without changing
+        // the bundle revision. This request must fall back to the B-tree.
+        let db = Connection::open(p.path("cache/search.sqlite3")).unwrap();
+        db.execute("DELETE FROM path_chunks_v1", []).unwrap();
+        check("another-file", "contains", 1);
+        check("alpha/", "prefix", 1300);
+        p.json(&["watch", "--once", "--warm"]);
+        check("another-file", "contains", 1);
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn fall_back_as_a_unit_when_a_scope_lacks_pages_and_cross_the_threshold() {
     let p = Project::new("chunks-mixed");
     for i in 0..1023 {

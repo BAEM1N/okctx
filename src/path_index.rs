@@ -5,8 +5,11 @@ use memchr::{memchr, memmem::Finder, memrchr};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
 
+#[path = "path_directory.rs"]
+mod directory;
 #[path = "path_filter.rs"]
 mod filter;
+pub(crate) use directory::{DirectoryCache, Reader};
 
 const PAGE: usize = 32 * 1024;
 const MIN_PATHS: i64 = 1024;
@@ -251,61 +254,56 @@ fn visit(
 // The first and last pages in a prefix range can be partial. Count those
 // two edges in the covering B-tree, and add the validated cardinality of
 // each fully enclosed page. The same snapshot protects both projections.
-pub(crate) fn prefix_count(
-    db: &Connection,
-    bundle: i64,
-    low: &str,
-    high: Option<&str>,
-) -> Result<Option<i64>> {
-    let revision = db
-        .prepare_cached("SELECT revision FROM bundles_v2 WHERE id=?")?
-        .query_row([bundle], |r| r.get(0))?;
-    let Some(stats) = current(db, bundle, revision)? else {
-        return Ok(None);
-    };
-    if stats.pages < 2 {
-        return Ok(None);
-    }
-    let mut headers = db.prepare_cached(
-        "SELECT p.tail,p.stamp,m.bits FROM path_chunks_v1 p
-         LEFT JOIN path_masks_v1 m ON p.bundle=m.bundle AND p.tail=m.tail
-         WHERE p.bundle=?1 AND p.tail>=?2 AND p.tail<coalesce(?3,x'') ORDER BY p.tail",
-    )?;
-    let mut rows = headers.query(params![bundle, low, high])?;
-    let Some(first) = rows.next()? else {
-        return Ok(None);
-    };
-    let first = first.get_ref(0)?.as_str()?;
-    let mut count: i64 = db
-        .prepare_cached(
-            "SELECT count(*) FROM docs_v2 INDEXED BY docs_path_lengths
-        WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<=?",
-        )?
-        .query_row(params![bundle, low, first], |r| r.get(0))?;
-    let mut last = first.to_owned();
-    while let Some(row) = rows.next()? {
-        let tag = row.get_ref(1)?.as_blob()?;
-        let Some(n) = row
-            .get_ref(2)?
-            .as_blob()
-            .ok()
-            .and_then(|bits| filter::cardinality(tag, bits))
-        else {
+impl Reader<'_> {
+    pub(crate) fn prefix_count(
+        &mut self,
+        bundle: i64,
+        low: &str,
+        high: Option<&str>,
+    ) -> Result<Option<i64>> {
+        let db = self.db;
+        let revision = db
+            .prepare_cached("SELECT revision FROM bundles_v2 WHERE id=?")?
+            .query_row([bundle], |r| r.get(0))?;
+        let Some(stats) = current(db, bundle, revision)? else {
             return Ok(None);
         };
-        count = count.checked_add(n).context("too many paths")?;
-        last.clear();
-        last.push_str(row.get_ref(0)?.as_str()?);
-    }
-    let end: i64 = db
-        .prepare_cached(
-            "SELECT count(*) FROM docs_v2 INDEXED BY docs_path_lengths
+        if stats.pages < 2 {
+            return Ok(None);
+        }
+        let mut count = 0i64;
+        let mut last = String::new();
+        self.headers(bundle, stats, low, high, |tail, _, mask| {
+            if high.is_some_and(|upper| tail >= upper) {
+                return Ok(false);
+            }
+            if last.is_empty() {
+                count = db
+                    .prepare_cached(
+                        "SELECT count(*) FROM docs_v2 INDEXED BY docs_path_lengths
+        WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<=?",
+                    )?
+                    .query_row(params![bundle, low, tail], |r| r.get(0))?;
+            } else {
+                let n = mask.count().context("unavailable path cardinality")?;
+                count = count.checked_add(n).context("too many paths")?;
+            }
+            last.clear();
+            last.push_str(tail);
+            Ok(true)
+        })?;
+        if last.is_empty() {
+            return Ok(None);
+        }
+        let end: i64 = db
+            .prepare_cached(
+                "SELECT count(*) FROM docs_v2 INDEXED BY docs_path_lengths
        WHERE bundle=? AND meta IS NOT NULL AND path>? AND path<coalesce(?,x'')",
-        )?
-        .query_row(params![bundle, last, high], |r| r.get(0))?;
-    Ok(count.checked_add(end))
+            )?
+            .query_row(params![bundle, last, high], |r| r.get(0))?;
+        Ok(count.checked_add(end))
+    }
 }
-
 // A count has no projected path. For a bundle root, walk matched byte
 // offsets and skip duplicate matches without decoding or allocating IDs.
 fn tally(data: &[u8], finder: &Finder<'_>) -> Result<i64> {
@@ -328,107 +326,87 @@ pub(crate) struct Scan {
     pub reused: usize,
 }
 
-// Only headers and small membership filters are accessed unconditionally.
-// A negative filter skips the payload. A positive may be a collision and
-// always goes through literal matching on a verified page.
-pub(crate) fn scan(
-    db: &Connection,
-    bundle: i64,
-    folder: &str,
-    high: Option<&str>,
-    needle: &str,
-    count: bool,
-    mut emit: impl FnMut(&str) -> bool,
-) -> Result<Option<Scan>> {
-    ensure!(
-        !needle.is_empty() && !needle.contains('\0'),
-        "invalid path fragment"
-    );
-    let revision = db
-        .prepare_cached("SELECT revision FROM bundles_v2 WHERE id=?")?
-        .query_row([bundle], |r| r.get(0))?;
-    let Some(stats) = current(db, bundle, revision)? else {
-        return Ok(None);
-    };
-    if stats.pages <= 0 || stats.bytes <= 0 {
-        return Ok(None);
-    }
-    let finder = Finder::new(needle);
-    let probe = filter::Probe::new(needle.as_bytes());
-    let mut headers = db.prepare_cached(
-        "SELECT p.tail,p.stamp,length(p.data),m.bits FROM path_chunks_v1 p
-         LEFT JOIN path_masks_v1 m ON p.bundle=m.bundle AND p.tail=m.tail
-         WHERE p.bundle=? AND p.tail>=? ORDER BY p.tail",
-    )?;
-    let mut read =
-        db.prepare_cached("SELECT data FROM path_chunks_v1 WHERE bundle=? AND tail=?")?;
-    let mut rows = headers.query(params![bundle, folder])?;
-    let (mut seen, mut size) = (0, 0);
-    let mut scan = Scan::default();
-    let streaming = store::streaming();
-    while let Some(row) = rows.next()? {
-        let tail = row.get_ref(0)?.as_str()?;
-        let tag: &[u8; 32] = row
-            .get_ref(1)?
-            .as_blob()?
-            .try_into()
-            .context("invalid path tag")?;
-        seen += 1;
-        size += row.get::<_, i64>(2)?;
-        let last = high.is_some_and(|end| tail >= end);
-        if row
-            .get_ref(3)?
-            .as_blob()
-            .is_ok_and(|bits| probe.excludes(tag, bits))
-        {
-            scan.skipped += 1;
-        } else {
-            let cached = if streaming {
-                store::path_page(tag)
+impl Reader<'_> {
+    // Only headers and small membership filters are accessed unconditionally.
+    // A negative filter skips the payload. A positive may be a collision and
+    // always goes through literal matching on a verified page.
+    pub(crate) fn scan(
+        &mut self,
+        bundle: i64,
+        folder: &str,
+        high: Option<&str>,
+        needle: &str,
+        count: bool,
+        mut emit: impl FnMut(&str) -> bool,
+    ) -> Result<Option<Scan>> {
+        ensure!(
+            !needle.is_empty() && !needle.contains('\0'),
+            "invalid path fragment"
+        );
+        let db = self.db;
+        let revision = db
+            .prepare_cached("SELECT revision FROM bundles_v2 WHERE id=?")?
+            .query_row([bundle], |r| r.get(0))?;
+        let Some(stats) = current(db, bundle, revision)? else {
+            return Ok(None);
+        };
+        if stats.pages <= 0 || stats.bytes <= 0 {
+            return Ok(None);
+        }
+        let finder = Finder::new(needle);
+        let probe = filter::Probe::new(needle.as_bytes());
+        let mut read =
+            db.prepare_cached("SELECT data FROM path_chunks_v1 WHERE bundle=? AND tail=?")?;
+        let mut scan = Scan::default();
+        let streaming = store::streaming();
+        self.headers(bundle, stats, folder, high, |tail, tag, mask| {
+            if mask.excludes(&probe) {
+                scan.skipped += 1;
             } else {
-                None
-            };
-            let mut data;
-            let bytes = if let Some(data) = cached.as_deref() {
-                scan.reused += 1;
-                data
-            } else {
-                data = read.query(params![bundle, tail])?;
-                let bytes = data
-                    .next()?
-                    .context("missing path page")?
-                    .get_ref(0)?
-                    .as_blob()?;
-                ensure!(
-                    tag == stamp(bundle, tail, bytes).as_bytes(),
-                    "invalid path page"
-                );
-                if streaming {
-                    store::save_page(*tag, bytes);
-                }
-                scan.loaded += 1;
-                bytes
-            };
-            if count && folder.is_empty() {
-                scan.matches += tally(bytes, &finder)?;
-            } else if !visit(bytes, &finder, folder.as_bytes(), &mut |path| {
-                if count {
-                    scan.matches += 1;
-                    true
+                let cached = if streaming {
+                    store::path_page(tag)
                 } else {
-                    emit(path)
+                    None
+                };
+                let mut data;
+                let bytes = if let Some(data) = cached.as_deref() {
+                    scan.reused += 1;
+                    data
+                } else {
+                    data = read.query(params![bundle, tail])?;
+                    let bytes = data
+                        .next()?
+                        .context("missing path page")?
+                        .get_ref(0)?
+                        .as_blob()?;
+                    ensure!(
+                        tag == stamp(bundle, tail, bytes).as_bytes(),
+                        "invalid path page"
+                    );
+                    if streaming {
+                        store::save_page(*tag, bytes);
+                    }
+                    scan.loaded += 1;
+                    bytes
+                };
+                if count && folder.is_empty() {
+                    scan.matches += tally(bytes, &finder)?;
+                } else if !visit(bytes, &finder, folder.as_bytes(), &mut |path| {
+                    if count {
+                        scan.matches += 1;
+                        true
+                    } else {
+                        emit(path)
+                    }
+                })? {
+                    return Ok(false);
                 }
-            })? {
-                return Ok(Some(scan));
             }
-        }
-        if last {
-            return Ok(Some(scan));
-        }
+            Ok(true)
+        })?;
+        Ok(Some(scan))
     }
-    Ok((!folder.is_empty() || (seen, size) == (stats.pages, stats.bytes)).then_some(scan))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
