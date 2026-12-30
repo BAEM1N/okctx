@@ -2,7 +2,7 @@ use super::*;
 pub(crate) mod hint;
 pub(crate) mod mcp;
 mod page;
-mod paths;
+pub(crate) mod paths;
 mod snippets;
 mod stream;
 use clap::CommandFactory;

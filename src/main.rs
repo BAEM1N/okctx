@@ -176,6 +176,8 @@ enum Scope {
 enum Cmd {
     /// Route locally first and return one bounded JSON response
     Context(harness::Request),
+    /// Find Markdown IDs or count files by a literal path fragment, with no model calls
+    Find(harness::paths::Find),
     /// Serve one bounded, read-only context tool over local MCP stdio
     Mcp(harness::mcp::Args),
     /// Preview or maintain two agent instructions in this directory
@@ -533,6 +535,7 @@ fn main() -> Result<()> {
     }
     if matches!(&cli.command,Cmd::Context(r) if r.markdown())
         || matches!(&cli.command,Cmd::Mcp(r) if r.markdown.is_some())
+        || matches!(&cli.command,Cmd::Find(r) if r.markdown.is_some())
         || matches!(&cli.command,Cmd::Doctor(r) if r.markdown.is_some())
         || matches!(&cli.command,Cmd::Watch(r) if r.markdown.is_some())
         || matches!(&cli.command,Cmd::Hint(r) if r.markdown.is_some())
@@ -571,6 +574,7 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| home.join(".okctx/cache"));
     match cli.command {
         Cmd::Context(r) => harness::run(r, &home, local, global, &cache)?,
+        Cmd::Find(r) => harness::run(r.request(), &home, local, global, &cache)?,
         Cmd::Mcp(r) => harness::mcp::run(r, &home, local, global, &cache)?,
         Cmd::Schema { context } => harness::schema(context)?,
         Cmd::Connect(args) => connect::run(args, &home)?,

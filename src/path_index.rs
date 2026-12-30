@@ -32,7 +32,7 @@ pub(crate) struct Stats {
     pub bytes: i64,
 }
 
-fn current(db: &Connection, bundle: i64, revision: i64) -> Result<Option<Stats>> {
+pub(crate) fn current(db: &Connection, bundle: i64, revision: i64) -> Result<Option<Stats>> {
     if !db.prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='path_ready_v1' AND type='table')")?
         .query_row([],|r|r.get::<_,bool>(0))? {return Ok(None)}
     Ok(db

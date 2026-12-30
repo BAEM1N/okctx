@@ -78,6 +78,11 @@ fn incremental_pages_are_exact_across_boundaries_and_visibility_changes() {
     let initial = pages(&db);
     assert!(initial.len() >= 3);
     assert_eq!(prepared["path_pages"], initial.len());
+    let status = p.json(&["watch", "--status"]);
+    assert_eq!(status["documents"], 1652);
+    assert_eq!(status["path_pages"], initial.len());
+    assert_eq!(status["path_bytes"], prepared["path_bytes"]);
+    assert!(status["path_filter_bytes"].as_i64().unwrap() > 0);
     let stream = p.stream(
         &["--explain"],
         r#"{"query":"release","path":"contains","count":true}

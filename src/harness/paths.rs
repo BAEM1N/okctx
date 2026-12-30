@@ -2,6 +2,69 @@
 use super::*;
 use rusqlite::{Connection, params};
 
+/// Small front end to the same bounded path projection as context and MCP.
+/// There is no ranking, provider or embedding option in this command.
+#[derive(clap::Args)]
+pub(crate) struct Find {
+    /// Literal path fragment. Use - with --stream.
+    query: String,
+    /// Match only the beginning of the relative path using a range seek
+    #[arg(long)]
+    prefix: bool,
+    /// Return one total, with no document IDs
+    #[arg(long, conflicts_with = "offset")]
+    count: bool,
+    /// Read existing Markdown under DIR in project scope
+    #[arg(long, value_name = "DIR")]
+    pub(crate) markdown: Option<PathBuf>,
+    #[arg(long, value_enum, default_value = "both")]
+    scope: Scope,
+    /// Look below a folder, e.g. project:ops/
+    #[arg(long)]
+    under: Option<String>,
+    /// Maximum IDs per page
+    #[arg(long,default_value_t=5,value_parser=clap::value_parser!(u32).range(1..=100))]
+    limit: u32,
+    /// Maximum UTF-8 bytes of JSON including the newline
+    #[arg(long,default_value_t=500,value_parser=clap::value_parser!(u32).range(32..=1000000))]
+    budget: u32,
+    /// Continue from a previous next value
+    #[arg(long, default_value_t = 0)]
+    offset: usize,
+    /// Read one JSON string per line and share the open index
+    #[arg(long)]
+    stream: bool,
+    /// Follow edits within this stream
+    #[arg(long, requires = "stream", conflicts_with = "refresh")]
+    watch: bool,
+    /// Reread source documents before searching
+    #[arg(long)]
+    refresh: bool,
+    /// Report the projection and index work on stderr
+    #[arg(long)]
+    explain: bool,
+}
+impl Find {
+    pub(crate) fn request(self) -> Request {
+        Request {
+            query: self.query,
+            via: if self.prefix { Via::Prefix } else { Via::Path },
+            markdown: self.markdown,
+            scope: self.scope,
+            under: self.under,
+            count: self.count,
+            limit: Some(self.limit),
+            offset: self.offset,
+            budget: self.budget,
+            stream: self.stream,
+            watch: self.watch,
+            refresh: self.refresh,
+            explain: self.explain,
+            ..Request::default()
+        }
+    }
+}
+
 // Compute a binary upper bound without LIKE, wildcards or a case-folding collation.
 // UTF-8 binary order agrees with Unicode scalar order for valid paths.
 fn upper(prefix: &str) -> Option<String> {

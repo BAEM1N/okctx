@@ -20,6 +20,9 @@ pub struct Args {
     /// Monitor an ordinary Markdown directory, including index.md, in a separate project catalog
     #[arg(long, value_name = "DIR")]
     pub(crate) markdown: Option<PathBuf>,
+    /// Inspect the last indexed revision and prepared sizes without scanning source files
+    #[arg(long,conflicts_with_all=["once","warm","debounce_ms"])]
+    status: bool,
     /// Check timestamps and sizes once, then exit
     #[arg(long)]
     once: bool,
@@ -31,6 +34,74 @@ pub struct Args {
     /// Coalesce editor events in a bounded window
     #[arg(long,default_value_t=150,value_parser=clap::value_parser!(u64).range(10..=5000))]
     debounce_ms: u64,
+}
+
+// Read revision markers without opening a writer or traversing the bundle.
+// These are recorded sizes, not an assertion that the filesystem is current.
+fn status(root: &Path, cache: &Path, label: &str, format: Format) -> Result<serde_json::Value> {
+    use rusqlite::{OptionalExtension, params};
+    use serde_json::json;
+    let missing = || json!({"kind":"status","scope":label,"indexed":false});
+    if !cache.join("search.sqlite3").try_exists()? {
+        return Ok(missing());
+    }
+    let mut db = store::reader(cache)?;
+    let tx = db.transaction()?;
+    let table = |name: &str| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+            [name],
+            |r| r.get(0),
+        )?)
+    };
+    if !table("bundles_v2")? || !table("lengths_v1")? {
+        return Ok(missing());
+    }
+    let row = tx
+        .query_row(
+            "SELECT b.id,b.revision,b.checked,length(l.packed)/12 FROM bundles_v2 b
+         JOIN lengths_v1 l ON b.id=l.bundle AND b.revision=l.revision WHERE b.root=?",
+            [format.key(root).as_ref()],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((bundle, revision, checked, docs)) = row else {
+        return Ok(missing());
+    };
+    let titles = table("title_revisions_v2")? && titles::current(&tx, bundle, revision)?;
+    let paths = path_index::current(&tx, bundle, revision)?.unwrap_or_default();
+    let filters: i64 = if paths.pages > 0 && table("path_masks_v1")? {
+        tx.query_row(
+            "SELECT coalesce(sum(length(bits)),0) FROM path_masks_v1 WHERE bundle=?",
+            [bundle],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
+    let prepared = if table("prepared_ready_v1")? && table("prepared_terms_v1")? {
+        tx.query_row(
+            "SELECT terms,bytes FROM prepared_ready_v1 WHERE bundle=? AND revision=?",
+            params![bundle, revision],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let (terms, bytes) = prepared.unwrap_or_default();
+    Ok(
+        json!({"kind":"status","scope":label,"indexed":true,"revision":revision,"checked_unix":checked,
+        "documents":docs,"titles_current":titles,"posting_revision_current":prepared.is_some(),
+        "terms":terms,"posting_bytes":bytes,"path_pages":paths.pages,"path_bytes":paths.bytes,"path_filter_bytes":filters}),
+    )
 }
 
 fn report(
@@ -88,6 +159,12 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
         }
     }
     ensure!(!roots.is_empty(), "no existing bundles");
+    if args.status {
+        for (label, root) in &roots {
+            println!("{}", status(root, cache, label, format)?);
+        }
+        return Ok(());
+    }
     if args.once {
         for (label, root) in &roots {
             if args.warm {
