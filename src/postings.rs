@@ -77,6 +77,7 @@ pub fn scores(
 // Errors discard the dirty table. Revisions from the watcher remain visible.
 pub(crate) struct Snapshot {
     root: PathBuf,
+    folder: String,
     bundle: i64,
     revision: i64,
     total: u64,
@@ -240,33 +241,56 @@ impl Snapshot {
         root: &Path,
         bundle: i64,
         revision: i64,
+        folder: &str,
     ) -> Result<Self> {
-        let mut stmt =
-            tx.prepare_cached("SELECT packed FROM lengths_v1 WHERE bundle=? AND revision=?")?;
-        let mut rows = stmt.query(params![bundle, revision])?;
-        let packed = rows
-            .next()?
-            .context("missing length snapshot")?
-            .get_ref(0)?
-            .as_blob()?;
-        ensure!(
-            packed.len() % 12 == 0 && packed.len() / 12 < u32::MAX as usize,
-            "invalid length snapshot"
-        );
-        let mut docs = Vec::with_capacity(packed.len() / 12);
+        let mut docs;
         let (mut min, mut max) = (i64::MAX, i64::MIN);
         let mut total = 0u64;
-        for entry in packed.chunks_exact(12) {
-            let id = i64::from_le_bytes(entry[..8].try_into()?);
-            let len = u32::from_le_bytes(entry[8..].try_into()?);
-            total += u64::from(len);
-            min = min.min(id);
-            max = max.max(id);
-            docs.push(Document { id, len, score: 0. });
+        if let Some(upper) = tree::upper(folder) {
+            // Covering index. No metadata, path allocation or siblings.
+            let mut stmt = tx.prepare_cached(
+                "SELECT id,len FROM docs_v2 INDEXED BY docs_path_lengths
+                 WHERE bundle=? AND meta IS NOT NULL AND path>=? AND path<? ORDER BY path",
+            )?;
+            let mut rows = stmt.query(params![bundle, folder, upper])?;
+            docs = Vec::new();
+            while let Some(entry) = rows.next()? {
+                let id: i64 = entry.get(0)?;
+                let len: u32 = entry.get(1)?;
+                min = min.min(id);
+                max = max.max(id);
+                total += u64::from(len);
+                docs.push(Document { id, len, score: 0. });
+            }
+            ensure!(docs.len() < u32::MAX as usize, "too many documents");
+        } else {
+            ensure!(folder.is_empty(), "unnormalized folder");
+            let mut stmt =
+                tx.prepare_cached("SELECT packed FROM lengths_v1 WHERE bundle=? AND revision=?")?;
+            let mut rows = stmt.query(params![bundle, revision])?;
+            let packed = rows
+                .next()?
+                .context("missing length snapshot")?
+                .get_ref(0)?
+                .as_blob()?;
+            ensure!(
+                packed.len() % 12 == 0 && packed.len() / 12 < u32::MAX as usize,
+                "invalid length snapshot"
+            );
+            docs = Vec::with_capacity(packed.len() / 12);
+            for entry in packed.chunks_exact(12) {
+                let id = i64::from_le_bytes(entry[..8].try_into()?);
+                let len = u32::from_le_bytes(entry[8..].try_into()?);
+                total += u64::from(len);
+                min = min.min(id);
+                max = max.max(id);
+                docs.push(Document { id, len, score: 0. });
+            }
         }
         let ids = Positions::build(&docs, min, max);
         Ok(Self {
             root: root.to_owned(),
+            folder: folder.to_owned(),
             bundle,
             revision,
             total,
@@ -279,94 +303,96 @@ impl Snapshot {
 
 const PREFIXES: [&str; 2] = ["project", "global"];
 
-// Read the revision and postings in the same transaction. Avoid pulling
-// the packed blob from SQLite on every query of a long-lived stream.
-pub fn shortlist(
-    local: &Path,
-    global: &Path,
-    scope: Scope,
-    cache: &Path,
-    query: &str,
-    limit: usize,
-    explain: bool,
-) -> Result<Vec<Hit>> {
-    shortlist_as(
-        [local, global],
-        scope,
-        cache,
-        query,
-        limit,
-        explain,
-        Format::Okf,
-    )
+// The folder is normalized once. It determines the set of roots, corpus
+// statistics, in-memory positions, and cached postings, not a post-filter.
+#[derive(Clone, Copy)]
+pub(crate) struct Selection<'a> {
+    pub roots: [&'a Path; 2],
+    pub scope: Scope,
+    pub cache: &'a Path,
+    pub format: Format,
+    pub branch: Option<&'a str>,
 }
-pub(crate) fn shortlist_as(
-    [local, global]: [&Path; 2],
-    scope: Scope,
-    cache: &Path,
-    query: &str,
-    limit: usize,
-    explain: bool,
-    format: Format,
-) -> Result<Vec<Hit>> {
-    let terms: BTreeSet<_> = rank::tokens(query).into_iter().collect();
-    ensure!(!terms.is_empty(), "no searchable terms");
-    let mut roots = vec![];
-    for (slot, root, skip) in [
-        (0, local, matches!(scope, Scope::Global)),
-        (1, global, matches!(scope, Scope::Project)),
-    ] {
-        if skip || !root.try_exists()? {
-            continue;
+
+impl Selection<'_> {
+    pub(crate) fn bundles(&self) -> Result<Vec<(usize, PathBuf)>> {
+        let mut roots = vec![];
+        for (slot, root) in self.roots.iter().enumerate() {
+            if matches!((slot, self.scope), (0, Scope::Global) | (1, Scope::Project))
+                || self
+                    .branch
+                    .is_some_and(|key| key.split_once(':').map(|x| x.0) != Some(PREFIXES[slot]))
+                || !root.try_exists()?
+            {
+                continue;
+            }
+            ensure!(root.is_dir(), "invalid bundle");
+            roots.push((slot, root.canonicalize()?));
         }
-        ensure!(root.is_dir(), "invalid bundle");
-        roots.push((slot, root.canonicalize()?));
+        ensure!(!roots.is_empty(), "no bundle");
+        Ok(roots)
     }
-    ensure!(!roots.is_empty(), "no bundle");
-    let mut db = store::reader(cache)?;
-    // If validation is due, release the reader before reconciling the
-    // catalog. Reopen a snapshot rather than deserializing the whole wiki.
-    for pass in 0..2 {
-        let tx = db.transaction()?;
-        let mut revisions = vec![];
-        for (slot, root) in &roots {
-            use rusqlite::OptionalExtension;
-            let state: Option<(i64,i64)>=tx.prepare_cached(
+    pub(crate) fn folder(&self) -> &str {
+        self.branch
+            .and_then(|b| b.split_once(':'))
+            .map_or("", |x| x.1)
+    }
+    pub(crate) fn shortlist(&self, query: &str, limit: usize, explain: bool) -> Result<Vec<Hit>> {
+        let terms: BTreeSet<_> = rank::tokens(query).into_iter().collect();
+        ensure!(!terms.is_empty(), "no searchable terms");
+        let roots = self.bundles()?;
+        let cache = self.cache;
+        let format = self.format;
+        let folder = self.folder();
+        let mut db = store::reader(cache)?;
+        // If validation is due, release the reader before reconciling the
+        // catalog. Reopen a snapshot rather than deserializing the whole wiki.
+        for pass in 0..2 {
+            let tx = db.transaction()?;
+            let mut revisions = vec![];
+            for (slot, root) in &roots {
+                use rusqlite::OptionalExtension;
+                let state: Option<(i64,i64)>=tx.prepare_cached(
                 "SELECT b.id,b.revision FROM bundles_v2 b JOIN lengths_v1 l ON l.bundle=b.id AND l.revision=b.revision WHERE b.root=? AND (unixepoch()-b.checked BETWEEN 0 AND 59 OR ?)"
             )?.query_row(params![format.key(root).as_ref(),store::validated(root)],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-            if let Some((bundle, rev)) = state {
-                revisions.push((*slot, root, bundle, rev));
-            }
-        }
-        if revisions.len() != roots.len() {
-            drop(tx);
-            ensure!(pass == 0, "unavailable length snapshot");
-            for (_, root) in &roots {
-                catalog::bundle_index(root, cache, true, false, format)?;
-            }
-            continue;
-        }
-        let mut bundles = Vec::with_capacity(roots.len());
-        let mut reused = 0;
-        for (slot, root, bundle, rev) in revisions {
-            let memo = store::take_snapshot(cache, slot);
-            let data = match memo {
-                Some(s) if s.root == *root && (s.bundle, s.revision) == (bundle, rev) => {
-                    reused += 1;
-                    s
+                if let Some((bundle, rev)) = state {
+                    revisions.push((*slot, root, bundle, rev));
                 }
-                _ => Snapshot::read(&tx, root, bundle, rev)?,
-            };
-            store::remember(root);
-            bundles.push((slot, data));
+            }
+            if revisions.len() != roots.len() {
+                drop(tx);
+                ensure!(pass == 0, "unavailable length snapshot");
+                for (_, root) in &roots {
+                    catalog::bundle_index(root, cache, true, false, format)?;
+                }
+                continue;
+            }
+            let mut bundles = Vec::with_capacity(roots.len());
+            let mut reused = 0;
+            for (slot, root, bundle, rev) in revisions {
+                let memo = store::take_snapshot(cache, slot);
+                let data = match memo {
+                    Some(s)
+                        if s.root == *root
+                            && s.folder == folder
+                            && (s.bundle, s.revision) == (bundle, rev) =>
+                    {
+                        reused += 1;
+                        s
+                    }
+                    _ => Snapshot::read(&tx, root, bundle, rev, folder)?,
+                };
+                store::remember(root);
+                bundles.push((slot, data));
+            }
+            let out = score_shortlist(&tx, &mut bundles, terms, limit, explain, reused)?;
+            for (slot, data) in bundles {
+                store::return_snapshot(cache, slot, data);
+            }
+            return Ok(out);
         }
-        let out = score_shortlist(&tx, &mut bundles, terms, limit, explain, reused)?;
-        for (slot, data) in bundles {
-            store::return_snapshot(cache, slot, data);
-        }
-        return Ok(out);
+        unreachable!()
     }
-    unreachable!()
 }
 
 // Large postings for common terms often cannot change the leaders. Bound
@@ -453,6 +479,16 @@ fn score_shortlist(
     let mut matches = Vec::new();
     let mut touched = Vec::new();
     let mut stmt = tx.prepare_cached("SELECT doc,tf FROM terms_v2 WHERE bundle=? AND term=?")?;
+    let mut small = None;
+    // For tiny folders, one indexed intersection per in-scope document
+    // beats walking a corpus-wide posting for a very common term.
+    if single && !bundles[0].1.folder.is_empty() && size <= 64 {
+        small = Some(tx.prepare_cached(
+            "SELECT d.id,t.tf FROM docs_v2 d INDEXED BY docs_path_lengths
+             CROSS JOIN terms_v2 t ON t.bundle=?1 AND t.term=?2 AND t.doc=d.id
+             WHERE d.bundle=?1 AND d.meta IS NOT NULL AND d.path>=?3 AND d.path<?4",
+        )?);
+    }
     let mut pruning = bundles.len() == 1
         && size >= 50_000
         && limit <= 32
@@ -493,10 +529,17 @@ fn score_shortlist(
             }
             matches.clear();
             for (idx, (_, b)) in bundles.iter().enumerate() {
-                let mut rows = stmt.query(params![b.bundle, word])?;
+                let mut rows = if let Some(get) = small.as_mut() {
+                    get.query(params![b.bundle, word, b.folder, tree::upper(&b.folder)])?
+                } else {
+                    stmt.query(params![b.bundle, word])?
+                };
                 while let Some(r) = rows.next()? {
                     let id: i64 = r.get(0)?;
-                    let i = b.ids.get(id).context("missing document")?;
+                    let Some(i) = b.ids.get(id) else {
+                        ensure!(!b.folder.is_empty(), "missing document");
+                        continue;
+                    };
                     matches.push((idx as u32, i, r.get::<_, f32>(1)?));
                 }
             }
@@ -661,7 +704,7 @@ mod tests {
         }
         tx.execute("INSERT INTO lengths_v1 VALUES (1,1,?)", [packed])?;
         let _session = store::stream(Path::new("test"), true);
-        let mut tables = [(0, Snapshot::read(&tx, Path::new("a"), 1, 1)?)];
+        let mut tables = [(0, Snapshot::read(&tx, Path::new("a"), 1, 1, "")?)];
         for words in [
             "rare common",
             "common rare other",

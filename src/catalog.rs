@@ -666,15 +666,14 @@ mod tests {
         let all = collect(&root, &cache, false, false, "project", "")?;
         assert_eq!(all.len(), 261);
         check(&all);
-        let direct = postings::shortlist(
-            &root,
-            &root,
-            Scope::Project,
-            &cache,
-            "배포 rollback deploy 1 new",
-            8,
-            false,
-        )?;
+        let direct = postings::Selection {
+            roots: [&root, &root],
+            scope: Scope::Project,
+            cache: &cache,
+            format: Format::Okf,
+            branch: None,
+        }
+        .shortlist("배포 rollback deploy 1 new", 8, false)?;
         let scores = rank::scan(&all, &terms);
         let mut ordered: Vec<_> = (0..all.len()).collect();
         ordered.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));

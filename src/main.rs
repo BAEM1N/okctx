@@ -759,17 +759,21 @@ fn main() -> Result<()> {
                 "remote does not support --rrf"
             );
             ensure!(!query.trim().is_empty(), "empty query");
+            let branch = under.as_deref().map(tree::branch).transpose()?;
+            let selected = postings::Selection {
+                roots: [&local, &global],
+                scope,
+                cache: &cache,
+                format: Format::Okf,
+                branch: branch.as_deref(),
+            };
             let direct = if cached
                 && !refresh
-                && under.is_none()
                 && !exact
                 && matches!(mode, Some(Mode::Cascade | Mode::Remote | Mode::Staged))
             {
                 rank::cached_cascade(
-                    &local,
-                    &global,
-                    scope,
-                    &cache,
+                    selected,
                     &query,
                     &settings,
                     limit.unwrap_or(5),
@@ -778,21 +782,11 @@ fn main() -> Result<()> {
                 )?
             } else if cached
                 && !refresh
-                && under.is_none()
                 && !rerank
                 && settings.mode == Mode::Bm25
                 && (mode.is_some() || settings.routing.provider == decision::Provider::Off)
             {
-                postings::shortlist(
-                    &local,
-                    &global,
-                    scope,
-                    &cache,
-                    &query,
-                    limit.unwrap_or(5),
-                    explain,
-                )
-                .ok()
+                selected.shortlist(&query, limit.unwrap_or(5), explain).ok()
             } else {
                 None
             };

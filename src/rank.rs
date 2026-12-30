@@ -134,13 +134,10 @@ fn adaptive_mode(hits: &[Hit], query: &str, exact: bool) -> Mode {
     Mode::Semantic
 }
 
-// For an explicit cascade on a fresh, unfiltered bundle, decode only
+// For an explicit cascade on a fresh bundle or folder, decode only
 // the lexical candidates. A shortlist miss falls back to full collection.
 pub fn cached_cascade(
-    local: &Path,
-    global: &Path,
-    scope: Scope,
-    cache: &Path,
+    selection: postings::Selection<'_>,
     query: &str,
     settings: &Settings,
     limit: usize,
@@ -153,15 +150,8 @@ pub fn cached_cascade(
             "remote requires a limit <= 32 and no --rerank"
         );
     }
-    let Ok(mut hits) = postings::shortlist(
-        local,
-        global,
-        scope,
-        cache,
-        query,
-        pool(settings, limit),
-        explain,
-    ) else {
+    let cache = selection.cache;
+    let Ok(mut hits) = selection.shortlist(query, pool(settings, limit), explain) else {
         return Ok(None);
     };
     if explain {

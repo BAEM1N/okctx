@@ -648,16 +648,18 @@ fn one(
             r.mode != Some(Mode::Remote) || !r.rrf,
             "remote does not support --rrf"
         );
-        if r.markdown.is_none()
-            && !r.refresh
+        let selected = postings::Selection {
+            roots: [&local, &global],
+            scope: r.scope,
+            cache,
+            format: r.format(),
+            branch,
+        };
+        if !r.refresh
             && !r.exact
-            && branch.is_none()
             && matches!(r.mode, Some(Mode::Cascade | Mode::Remote | Mode::Staged))
             && let Some(found) = rank::cached_cascade(
-                &local,
-                &global,
-                r.scope,
-                cache,
+                selected,
                 q,
                 &settings,
                 limit.unwrap_or(5),
@@ -670,18 +672,9 @@ fn one(
         if !r.focus
             && !r.rerank
             && !r.refresh
-            && branch.is_none()
             && settings.mode == Mode::Bm25
             && (r.mode.is_some() || settings.routing.provider == decision::Provider::Off)
-            && let Ok(found) = postings::shortlist_as(
-                [&local, &global],
-                r.scope,
-                cache,
-                q,
-                limit.unwrap_or(5),
-                r.explain,
-                r.format(),
-            )
+            && let Ok(found) = selected.shortlist(q, limit.unwrap_or(5), r.explain)
         {
             return emit_hits(&r, &found, &local, &global, cache, Some(settings));
         }
