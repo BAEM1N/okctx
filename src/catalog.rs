@@ -21,7 +21,7 @@ struct Change {
     meta: Option<Meta>,
 }
 
-fn entries(
+pub(crate) fn entries(
     root: &Path,
     format: Format,
 ) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
@@ -32,7 +32,7 @@ fn entries(
     })
 }
 
-fn agent_instructions(name: &str) -> bool {
+pub(crate) fn agent_instructions(name: &str) -> bool {
     ["AGENT.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"]
         .iter()
         .any(|s| name.eq_ignore_ascii_case(s))

@@ -190,6 +190,39 @@ fn edit(raw: &str, requested: Option<&str>) -> Result<(&'static str, String)> {
     ))
 }
 
+// Show only fixed names and states. An existing instruction might be private.
+pub(crate) fn inspect(dir: &Path) -> serde_json::Value {
+    use std::io::Read;
+    let mut result = json!({});
+    for t in Target::value_variants() {
+        let path = dir.join(t.file());
+        let status = match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => "unreadable",
+            Ok(m) if !m.is_file() || grep::is_link(&m) => "unsafe",
+            Ok(m) if m.len() > 1_048_576 => "large",
+            Ok(_) => {
+                let mut raw = String::new();
+                match fs::File::open(path).and_then(|f| f.take(1_048_577).read_to_string(&mut raw))
+                {
+                    Err(_) => "unreadable",
+                    Ok(n) if n > 1_048_576 => "large",
+                    Ok(_) => match existing(raw.trim_start_matches('\u{feff}')) {
+                        Err(_) => "edited",
+                        Ok(Some(_)) => "managed",
+                        Ok(None) if raw.contains("okctx context") || raw.contains("okctx mcp") => {
+                            "mentions_okctx"
+                        }
+                        Ok(None) => "unmanaged",
+                    },
+                }
+            }
+        };
+        result[t.file()] = json!(status);
+    }
+    result
+}
+
 pub fn run(args: Connect, home: &Path) -> Result<()> {
     let dir = env::current_dir()?.canonicalize()?;
     let file = target(&dir, args.target)?;

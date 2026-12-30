@@ -100,13 +100,7 @@ impl Encoder {
         folder: &Path,
         threads: usize,
     ) -> Result<Self> {
-        let path = env::current_exe()?
-            .with_file_name("okctx-runtime")
-            .join(format!(
-                "{}onnxruntime{}",
-                env::consts::DLL_PREFIX,
-                env::consts::DLL_SUFFIX
-            ));
+        let path = runtime_path()?;
         if runtime.is_none() {
             *runtime = Some(
                 ort::init_from(&path)
@@ -293,6 +287,16 @@ impl Encoder {
             })
             .collect()
     }
+}
+
+pub(crate) fn runtime_path() -> Result<PathBuf> {
+    Ok(env::current_exe()?
+        .with_file_name("okctx-runtime")
+        .join(format!(
+            "{}onnxruntime{}",
+            env::consts::DLL_PREFIX,
+            env::consts::DLL_SUFFIX
+        )))
 }
 
 pub fn model_dir() -> Result<PathBuf> {

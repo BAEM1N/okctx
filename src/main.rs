@@ -12,6 +12,7 @@ mod ann;
 mod catalog;
 mod connect;
 mod decision;
+mod doctor;
 mod grep;
 mod harness;
 mod knowledge;
@@ -175,6 +176,8 @@ enum Cmd {
     Mcp(harness::mcp::Args),
     /// Preview or maintain two agent instructions in this directory
     Connect(connect::Connect),
+    /// Check local sources, instructions and configured features without indexing or network access
+    Doctor(doctor::Args),
     /// Preview project entry documents or import missing concepts with --write
     Init(lifecycle::Init),
     /// Start from saved handoffs or check the project before closing work
@@ -511,6 +514,7 @@ fn main() -> Result<()> {
     }
     if matches!(&cli.command,Cmd::Context(r) if r.markdown())
         || matches!(&cli.command,Cmd::Mcp(r) if r.markdown.is_some())
+        || matches!(&cli.command,Cmd::Doctor(r) if r.markdown.is_some())
         || matches!(
             &cli.command,
             Cmd::Grep {
@@ -549,6 +553,7 @@ fn main() -> Result<()> {
         Cmd::Mcp(r) => harness::mcp::run(r, &home, local, global, &cache)?,
         Cmd::Schema { context } => harness::schema(context)?,
         Cmd::Connect(args) => connect::run(args, &home)?,
+        Cmd::Doctor(args) => doctor::run(args, &home, &local, &global, &cache)?,
         Cmd::Session(r) => lifecycle::session(r, local, global, &cache)?,
         Cmd::Init(r) => lifecycle::init(r, &local, &cache)?,
         Cmd::Handoff(r) => lifecycle::handoff(r, &local, &global, &cache)?,

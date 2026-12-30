@@ -166,11 +166,7 @@ mod tests {
 }
 fn prepare(backend: Backend) -> Result<()> {
     let exe = env::current_exe()?;
-    let runtime = exe.with_file_name("okctx-runtime").join(format!(
-        "{}onnxruntime{}",
-        env::consts::DLL_PREFIX,
-        env::consts::DLL_SUFFIX
-    ));
+    let runtime = native::runtime_path()?;
     ensure!(runtime.is_file(), "missing runtime: {}", runtime.display());
     let root = native::model_dir()?;
     let targets = match backend {
@@ -232,7 +228,7 @@ pub fn run(home: &Path, local: &Path, mut args: Setup) -> Result<()> {
     } else {
         parent
     };
-    let agents: Vec<_> = ["AGENTS.md", "CLAUDE.md"]
+    let agents: Vec<_> = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md"]
         .into_iter()
         .filter(|f| project.join(f).is_file())
         .collect();
@@ -413,9 +409,13 @@ fn plan(
     if let Some(p) = args.routing.decision_threshold {
         add("--decision-threshold", p.to_string());
     }
-    let root = native::model_dir()?;
+    let doctor::Inventory {
+        runtime,
+        models: present,
+        rg,
+        gateway,
+    } = doctor::inventory()?;
     let mut download = 0;
-    let mut present = vec![];
     for (backend, size, selected) in [
         (
             "gemma",
@@ -428,35 +428,18 @@ fn plan(
             matches!(embedding, Embedding::Qwen | Embedding::Both),
         ),
     ] {
-        let has = |file: &str| {
-            root.join(backend)
-                .join(file)
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() > 0)
-        };
-        if has("model_quantized.onnx")
-            && has("tokenizer.json")
-            && (backend == "qwen" || has("model_quantized.onnx_data"))
-        {
-            present.push(backend);
-        } else if selected {
+        if selected && !present.contains(&backend) {
             download += size;
         }
     }
-    let runtime = env::current_exe()?
-        .with_file_name("okctx-runtime")
-        .join(format!(
-            "{}onnxruntime{}",
-            env::consts::DLL_PREFIX,
-            env::consts::DLL_SUFFIX
-        ))
-        .is_file();
-    let rg = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .any(|dir| dir.join(format!("rg{}", env::consts::EXE_SUFFIX)).is_file());
-    let gateway = ["LITELLM_BASE_URL", "LITELLM_API_KEY"]
-        .iter()
-        .all(|key| env::var_os(key).is_some_and(|s| !s.is_empty()));
     let mut warnings = vec![];
+    let preview = if local.is_dir() {
+        json!(["okctx", "doctor"])
+    } else if env::current_dir()?.join("docs").is_dir() {
+        json!(["okctx", "doctor", "--markdown", "docs"])
+    } else {
+        json!(["okctx", "init"])
+    };
     if embedding != Embedding::Off && !runtime {
         warnings.push("Install the CPU runtime beside okctx before preparing models.");
     }
@@ -483,8 +466,8 @@ fn plan(
             ["review","Should agents scan project knowledge for drift and duplicates before finishing?"],
             ["grep_index","Do you repeat literal searches across a large bundle and accept a derived local filter cache?"]
         ],
-        "warnings":warnings,"apply_argv":argv,
-        "next":"Review choices with the user. Run the argument array only after agreement, then verify config and preview agent hook."
+        "warnings":warnings,"apply_argv":argv,"verify_argv":preview,
+        "next":"Review choices with the user. Run the argument array only after agreement, then use verify_argv. Preview okctx connect before changing project instructions."
     });
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
