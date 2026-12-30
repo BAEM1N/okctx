@@ -55,6 +55,7 @@ def run(j, focus):
             os.environ,
             OKCTX_CACHE=str(root / "cache"),
             OKCTX_PROJECT=str(docs),
+            OKCTX_NO_MODEL_TIMEOUT="1",
             OKCTX_GLOBAL=str(root / "none"),
             OKCTX_CONFIG=str(root / "cfg"),
         )
@@ -70,7 +71,6 @@ def run(j, focus):
             env=env,
             cwd=root,
             capture_output=True,
-            timeout=150,
             check=False,
         )
         elapsed = time.perf_counter() - start
