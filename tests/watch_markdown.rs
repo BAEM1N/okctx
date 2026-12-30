@@ -50,3 +50,85 @@ fn unix_backslashes_cannot_alias_a_subfolder() {
         "project:ops/index.md"
     );
 }
+
+#[test]
+fn watched_stream_applies_events_without_status_frames_and_rejects_unsafe_modes() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let p = Project::new("watch-stdio");
+    p.put("docs/first.md", "# Initial");
+    for opt in ["--refresh", "--stable-index"] {
+        p.fails(&[
+            "context",
+            "-",
+            "--stream",
+            "--watch",
+            "--markdown",
+            "docs",
+            opt,
+        ]);
+    }
+    p.fails(&["context", "index", "--watch", "--markdown", "docs"]);
+    let mut child = p
+        .command()
+        .args(["context", "-", "--stream", "--watch", "--markdown", "docs"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    {
+        let mut request = |q: &str| {
+            writeln!(input, "{q}").unwrap();
+            let mut s = String::new();
+            assert!(out.read_line(&mut s).unwrap() > 0);
+            serde_json::from_str::<serde_json::Value>(&s).unwrap()
+        };
+        let all = r#"{"query":".md","path":"contains"}"#;
+        assert_eq!(request(all)["rows"], json!([["project:first.md"]]));
+        std::fs::rename(p.path("docs/first.md"), p.path("docs/second.md")).unwrap();
+        let mut rows = serde_json::Value::Null;
+        for _ in 0..100 {
+            rows = request(all)["rows"].take();
+            if rows == json!([["project:second.md"]]) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert_eq!(rows, json!([["project:second.md"]]));
+        assert_eq!(request(r#"{"query":"same","watch":true}"#)["kind"], "error");
+        assert_eq!(
+            request(r#"{"query":"Initial"}"#)["rows"][0][0],
+            "project:second.md"
+        );
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(out.read_line(&mut String::new()).unwrap(), 0);
+}
+
+#[test]
+fn a_foreground_warm_watch_reports_readiness_after_preparing_the_index() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let p = Project::new("watch-prepare");
+    p.put("docs/one.md", "# First");
+    let mut child = p
+        .command()
+        .args(["watch", "--warm", "--markdown", "docs"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut s = String::new();
+    let read = out.read_line(&mut s);
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(read.unwrap() > 0);
+    let state: serde_json::Value = serde_json::from_str(&s).unwrap();
+    assert_eq!(state["kind"], "ready");
+    assert_eq!(state["documents"], 1);
+    assert_eq!(state["path_pages"], 0);
+    assert!(p.path("cache/search.sqlite3").is_file());
+}

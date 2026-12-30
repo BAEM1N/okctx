@@ -14,6 +14,7 @@ struct Session {
     vectors: Option<native::Vectors>,
     graph_pages: Option<[Option<ann::GraphPage>; 2]>,
     validated: Option<std::collections::HashSet<PathBuf>>,
+    observed: Vec<PathBuf>,
 }
 
 pub(crate) fn take_snapshot(cache: &Path, slot: usize) -> Option<postings::Snapshot> {
@@ -75,12 +76,22 @@ pub fn streaming() -> bool {
     SESSION.with(|s| s.borrow().is_some())
 }
 pub struct StreamGuard;
+pub(crate) fn observe(roots: Vec<PathBuf>) {
+    SESSION.with(|s| {
+        if let Some(session) = s.borrow_mut().as_mut() {
+            session.observed = roots;
+        }
+    });
+}
 pub fn validated(root: &Path) -> bool {
     SESSION.with(|s| {
-        s.borrow()
-            .as_ref()
-            .and_then(|x| x.validated.as_ref())
-            .is_some_and(|roots| roots.contains(root))
+        s.borrow().as_ref().is_some_and(|session| {
+            session.observed.iter().any(|p| p == root)
+                || session
+                    .validated
+                    .as_ref()
+                    .is_some_and(|roots| roots.contains(root))
+        })
     })
 }
 pub fn remember(root: &Path) {
@@ -101,6 +112,7 @@ pub fn stream(cache: &Path, stable: bool) -> StreamGuard {
             vectors: stable.then(native::Vectors::default),
             graph_pages: stable.then_some([None, None]),
             validated: stable.then(std::collections::HashSet::new),
+            observed: Vec::new(),
         })
     });
     StreamGuard

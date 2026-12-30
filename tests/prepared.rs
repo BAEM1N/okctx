@@ -107,7 +107,7 @@ fn prepare_is_explicit_local_and_safe_for_small_markdown_projects() {
     let p = Project::new("warm-md");
     p.put("docs/readme.md", "# Introduction\n## First\nHello");
     p.put("settings.json", "not valid config");
-    p.fails(&["watch", "--markdown", "docs", "--warm"]);
+    p.fails(&["watch", "--markdown", "docs", "--warm", "--scope", "global"]);
     assert!(!p.path("cache").exists());
     let r = p.json(&["watch", "--markdown", "docs", "--once", "--warm"]);
     assert_eq!(r["terms"], json!(0));

@@ -276,6 +276,26 @@ pub(super) fn protocol() -> Value {
     })
 }
 
+// A turn can narrow its search but cannot change the client's subscriptions.
+pub(super) fn sync(
+    live: &mut watch::Live,
+    base: &Request,
+    local: &Path,
+    global: &Path,
+    cache: &Path,
+) -> Result<()> {
+    if base.watch {
+        live.sync(postings::Selection {
+            roots: [local, global],
+            scope: base.scope,
+            cache,
+            format: base.format(),
+            branch: base.under.as_deref(),
+        })?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(
     r: &Request,
     home: &Path,
@@ -289,6 +309,7 @@ pub(super) fn run(
     );
     native::start_stream();
     let _session = store::stream(cache, r.stable_index);
+    let mut live = watch::Live::default();
     frames(|line| {
         let object = line.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{');
         let req = (|| -> Result<Request> {
@@ -300,7 +321,10 @@ pub(super) fn run(
         })();
         let invalid = req.is_err();
         let cap = req.as_ref().map_or(r.budget, |q| q.budget);
-        let outcome = req.and_then(|q| one(q, home, local.to_owned(), global.to_owned(), cache));
+        let outcome = req.and_then(|q| {
+            sync(&mut live, r, local, global, cache)?;
+            one(q, home, local.to_owned(), global.to_owned(), cache)
+        });
         match outcome {
             Ok(v) => println!("{v}"),
             Err(e) => {

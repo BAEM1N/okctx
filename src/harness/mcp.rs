@@ -39,6 +39,9 @@ pub(crate) struct Args {
     /// Show one Markdown folder level after all requested lookups miss
     #[arg(long, requires = "markdown")]
     tree_on_miss: bool,
+    /// Subscribe to local filesystem events on the first tool call. Stop on EOF.
+    #[arg(long)]
+    watch: bool,
     /// Include revisions and source locations by default
     #[arg(long)]
     cite: bool,
@@ -106,6 +109,7 @@ struct Host<'a> {
     // validate their own metadata even when a legacy handshake preceded them.
     legacy: bool,
     next: Instant,
+    live: watch::Live,
 }
 
 fn error(id: &Value, code: i64, message: &str) -> Value {
@@ -152,6 +156,20 @@ impl Host<'_> {
         {
             return content(
                 "The configured root moved or is unavailable. Restart okctx with the intended folder.",
+                true,
+            );
+        }
+        if stream::sync(
+            &mut self.live,
+            &self.base,
+            &self.local,
+            &self.global,
+            self.cache,
+        )
+        .is_err()
+        {
+            return content(
+                "Cannot synchronize the watched folder. Check the local folder and retry.",
                 true,
             );
         }
@@ -310,6 +328,7 @@ pub(crate) fn run(
         under,
         markdown: args.markdown,
         stream: true,
+        watch: args.watch,
         mode: Some(mode),
         limit: Some(args.limit),
         budget: args.budget,
@@ -340,6 +359,7 @@ pub(crate) fn run(
         cache,
         legacy: false,
         next: Instant::now(),
+        live: watch::Live::default(),
     };
     stream::frames(|line| {
         let response = if line.len() as u64 > stream::MAX_LINE {

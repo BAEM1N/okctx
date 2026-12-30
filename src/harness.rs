@@ -55,6 +55,9 @@ pub struct Request {
     /// For immutable bundles only. Skip periodic catalog checks after the first stream lookup.
     #[arg(long, requires = "stream", conflicts_with = "refresh")]
     stable_index: bool,
+    /// Follow filesystem events in this stream. Do not start a separate service.
+    #[arg(long,requires="stream",conflicts_with_all=["stable_index","refresh"])]
+    watch: bool,
     /// While a live route is pending, encode a new query on an already warm local model.
     #[arg(long,requires="stream",conflicts_with_all=["mode","markdown","refresh","decision_cache_only","full","inspect","handoffs"])]
     overlap_routing: bool,

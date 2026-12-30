@@ -23,8 +23,8 @@ pub struct Args {
     /// Check timestamps and sizes once, then exit
     #[arg(long)]
     once: bool,
-    /// Prepare path pages, title keys and up to 4 MiB of frequent BM25 postings. Use with --once.
-    #[arg(long, requires = "once")]
+    /// At startup prepare path pages, title keys and up to 4 MiB of frequent BM25 postings.
+    #[arg(long)]
     warm: bool,
     #[arg(long, value_enum, default_value = "project")]
     scope: Scope,
@@ -98,94 +98,165 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
         }
         return Ok(());
     }
-    // A custom cache can be inside the bundle. Never react to our own WAL writes.
-    fs::create_dir_all(cache)?;
-    let cache_root = cache.canonicalize()?;
-    let (tx, rx) = mpsc::sync_channel(1024);
-    let overflow = Arc::new(AtomicBool::new(false));
-    let lost = overflow.clone();
-    let mut watcher = notify::RecommendedWatcher::new(
-        move |e: notify::Result<Event>| {
-            if let Ok(event) = &e
-                && matches!(event.kind, EventKind::Access(_))
-                && !matches!(
-                    event.kind,
-                    EventKind::Access(AccessKind::Close(AccessMode::Write))
-                )
-            {
-                return;
-            }
-            if tx.try_send(e).is_err() {
-                lost.store(true, Ordering::Release)
-            }
-        },
-        Config::default().with_follow_symlinks(false),
-    )?;
-    for (_, root) in &roots {
-        watcher.watch(root, RecursiveMode::Recursive)?;
-    }
-    for (label, root) in &roots {
-        check(root, cache, label, "ready", format)?;
+    let monitor = Monitor::open(roots, cache, format)?;
+    for (label, root) in &monitor.roots {
+        if args.warm {
+            let mut info = postings::prepared::warm(root, cache, format, label)?;
+            info["kind"] = serde_json::json!("ready");
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{info}")?;
+            out.flush()?;
+        } else {
+            check(root, cache, label, "ready", format)?;
+        }
     }
     loop {
-        let mut next = rx.recv()?;
+        let batch = monitor.changes(Some(Duration::from_millis(args.debounce_ms)))?;
+        monitor.apply(cache, batch, true)?;
+    }
+}
+
+// Both front ends use the same bounded queue. The foreground command
+// coalesces editor saves. A stdio client only drains notifications already
+// received, so a request never sleeps through the debounce window.
+struct Monitor {
+    _watcher: notify::RecommendedWatcher,
+    rx: mpsc::Receiver<notify::Result<Event>>,
+    overflow: Arc<AtomicBool>,
+    roots: Vec<(&'static str, PathBuf)>,
+    cache_root: PathBuf,
+    format: Format,
+}
+#[derive(Default)]
+struct Batch {
+    touched: BTreeSet<PathBuf>,
+    full: bool,
+    force: bool,
+}
+impl Monitor {
+    fn open(roots: Vec<(&'static str, PathBuf)>, cache: &Path, format: Format) -> Result<Self> {
+        // A custom cache can be inside the bundle. Never react to our own WAL writes.
+        fs::create_dir_all(cache)?;
+        let cache_root = cache.canonicalize()?;
+        let (tx, rx) = mpsc::sync_channel(1024);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let lost = overflow.clone();
+        let mut watcher = notify::RecommendedWatcher::new(
+            move |e: notify::Result<Event>| {
+                if let Ok(event) = &e
+                    && matches!(event.kind, EventKind::Access(_))
+                    && !matches!(
+                        event.kind,
+                        EventKind::Access(AccessKind::Close(AccessMode::Write))
+                    )
+                {
+                    return;
+                }
+                if tx.try_send(e).is_err() {
+                    lost.store(true, Ordering::Release)
+                }
+            },
+            Config::default().with_follow_symlinks(false),
+        )?;
+        for (_, root) in &roots {
+            watcher.watch(root, RecursiveMode::Recursive)?;
+        }
+
+        Ok(Self {
+            _watcher: watcher,
+            rx,
+            overflow,
+            roots,
+            cache_root,
+            format,
+        })
+    }
+
+    fn pending(&self) -> Result<Option<notify::Result<Event>>> {
+        match self.rx.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("watcher disconnected"),
+        }
+    }
+    fn changes(&self, debounce: Option<Duration>) -> Result<Batch> {
+        let mut next = if debounce.is_some() {
+            Some(self.rx.recv()?)
+        } else {
+            self.pending()?
+        };
         let start = Instant::now();
-        let mut touched = BTreeSet::new();
-        let mut full = false;
-        loop {
-            match next {
-                Ok(event) if !event.need_rescan() && !event.paths.is_empty() => {
-                    for path in event.paths {
-                        if !roots.iter().any(|(_, root)| {
-                            path.strip_prefix(root).is_ok_and(|relative| {
-                                relative.components().all(|c| {
-                                    matches!(c,std::path::Component::Normal(name)
-                            if !name.to_string_lossy().starts_with('.') && !format.generated(name))
-                                })
-                            })
-                        }) {
-                            continue;
-                        }
-                        if path.parent() == Some(cache_root.as_path())
-                            && path
-                                .file_name()
-                                .is_some_and(|s| s.to_string_lossy().starts_with("search.sqlite3"))
-                            && !format.eligible(&path)
-                        {
-                            continue;
-                        }
-                        if path.is_dir() || (!format.eligible(&path) && !path.exists()) {
-                            full = true
-                        } else if format.eligible(&path) {
-                            touched.insert(path);
+        let mut set = Batch::default();
+        let mut seen = 0;
+        while let Some(message) = next {
+            if let Ok(event) = message
+                && !event.need_rescan()
+                && !event.paths.is_empty()
+            {
+                let removed_directory = matches!(
+                    event.kind,
+                    EventKind::Remove(notify::event::RemoveKind::Folder)
+                );
+                for path in event.paths {
+                    if !self.roots.iter().any(|(_,root)|path.strip_prefix(root).is_ok_and(|relative|
+                       relative.components().all(|c|matches!(c,std::path::Component::Normal(name)
+                           if !name.to_string_lossy().starts_with('.') && !self.format.generated(name))))) {continue}
+                    let eligible = self.format.eligible(&path);
+                    if !eligible
+                        && path.parent() == Some(self.cache_root.as_path())
+                        && path.file_name().is_some_and(|s| {
+                            let n = s.to_string_lossy();
+                            n.starts_with("search.sqlite3") || n.starts_with("remote.sqlite3")
+                        })
+                    {
+                        continue;
+                    }
+                    if removed_directory || path.is_dir() || (!eligible && !path.exists()) {
+                        set.full = true;
+                    } else if eligible {
+                        set.touched.insert(path);
+                        if set.touched.len() > 1024 {
+                            set.full = true;
+                            set.force = true;
+                            break;
                         }
                     }
                 }
-                _ => full = true,
+            } else {
+                set.full = true;
+                set.force = true;
             }
-            if touched.len() > 1024 {
-                full = true;
+            seen += 1;
+            if seen == 1024 || set.touched.len() > 1024 {
+                set.full = true;
                 break;
             }
-            let Some(wait) = Duration::from_millis(args.debounce_ms).checked_sub(start.elapsed())
-            else {
-                break;
+            next = match debounce {
+                Some(limit) => limit
+                    .checked_sub(start.elapsed())
+                    .and_then(|t| self.rx.recv_timeout(t).ok()),
+                None => self.pending()?,
             };
-            match rx.recv_timeout(wait) {
-                Ok(event) => next = event,
-                Err(_) => break,
-            }
         }
-        full |= overflow.swap(false, Ordering::AcqRel);
-        for (label, root) in &roots {
-            let paths = touched
+        set.force |= self.overflow.swap(false, Ordering::AcqRel);
+        set.full |= set.force;
+        Ok(set)
+    }
+
+    fn apply(&self, cache: &Path, batch: Batch, output: bool) -> Result<bool> {
+        let mut full = batch.full;
+        for (label, root) in &self.roots {
+            let paths = batch
+                .touched
                 .iter()
                 .filter(|p| p.starts_with(root))
                 .cloned()
                 .collect::<BTreeSet<_>>();
-            if !paths.is_empty() {
-                match catalog::delta(root, cache, &paths, format) {
-                    Ok(n) if n > 0 => report(root, cache, label, "delta", Some(n), format)?,
+            if !batch.force && !paths.is_empty() {
+                match catalog::delta(root, cache, &paths, self.format) {
+                    Ok(n) if output && n > 0 => {
+                        report(root, cache, label, "delta", Some(n), self.format)?
+                    }
                     Ok(_) => {}
                     Err(e) => {
                         eprintln!("watch: {e}");
@@ -194,8 +265,63 @@ pub fn run(args: Args, local: PathBuf, global: PathBuf, cache: &Path) -> Result<
                 }
             }
             if full {
-                check(root, cache, label, "reconciled", format)?;
+                catalog::bundle_index(root, cache, false, batch.force, self.format)?;
+                if output {
+                    report(root, cache, label, "reconciled", None, self.format)?;
+                }
             }
         }
+        Ok(full)
+    }
+}
+
+// Lazily subscribe on the first request. The OS watcher is dropped at EOF.
+// Do not use stable-index model or graph caches on a changing filesystem.
+#[derive(Default)]
+pub(crate) struct Live(Option<(Monitor, Instant)>);
+impl Live {
+    pub(crate) fn sync(&mut self, selection: postings::Selection<'_>) -> Result<()> {
+        let cache = selection.cache;
+        if self.0.is_none() {
+            let mut roots = Vec::new();
+            for (slot, dir) in selection.bundles()? {
+                if !roots.iter().any(|(_, p)| p == &dir) {
+                    roots.push((postings::PREFIXES[slot], dir));
+                }
+            }
+            let monitor = Monitor::open(roots, cache, selection.format)?;
+            // Subscribe before reconciling so events during startup are retained.
+            monitor.apply(
+                cache,
+                Batch {
+                    full: true,
+                    ..Batch::default()
+                },
+                false,
+            )?;
+            store::observe(monitor.roots.iter().map(|(_, dir)| dir.clone()).collect());
+            self.0 = Some((monitor, Instant::now()));
+        }
+        let (monitor, last) = self.0.as_mut().unwrap();
+        let poll = || -> Result<bool> {
+            let mut batch = monitor.changes(None)?;
+            // A safety check for network filesystems and silent notifier failures.
+            // Idle sessions perform no polling and keep no read transaction.
+            batch.full |= last.elapsed() >= Duration::from_secs(300);
+            if !batch.full && batch.touched.is_empty() {
+                return Ok(false);
+            }
+            monitor.apply(cache, batch, false)
+        };
+        match poll() {
+            Ok(true) => *last = Instant::now(),
+            Ok(false) => {}
+            Err(e) => {
+                store::observe(Vec::new());
+                self.0 = None;
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 }

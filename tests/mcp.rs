@@ -316,3 +316,55 @@ fn malformed_frames_and_notifications_never_trigger_retrieval() {
     p.fails(&["mcp", "--markdown", "okf", "--scope", "both"]);
     p.fails(&["mcp", "--scope", "global", "--under", "project:"]);
 }
+
+#[test]
+fn watch_starts_on_a_valid_call_and_is_not_a_tool_argument() {
+    let p = Project::new("mcp-live");
+    p.put("doc/ops/a.md", "# A");
+    p.put("doc/other/b.md", "# B");
+    let mut s = Server::launch(
+        &p,
+        &["--watch", "--markdown", "doc", "--under", "project:ops"],
+    );
+    s.init("2025-11-25");
+    let listing = s.rpc("tools/list", json!({}));
+    assert!(
+        listing["result"]["tools"][0]["inputSchema"]["properties"]
+            .get("watch")
+            .is_none()
+    );
+    assert_eq!(
+        s.call(json!({"query":"Alpha","watch":true}))["isError"],
+        true
+    );
+    assert!(!p.path("cache").exists());
+    assert_eq!(
+        s.push(json!({"query":".md","path":"contains","count":true}))["rows"],
+        json!([[1]])
+    );
+    let db = rusqlite::Connection::open(p.path("cache/search.sqlite3")).unwrap();
+    db.execute("UPDATE bundles_v2 SET checked=1", []).unwrap();
+    assert_eq!(
+        s.push(json!({"query":"a","path":"prefix"}))["rows"],
+        json!([["project:ops/a.md"]])
+    );
+    // A live reader must not reconcile the entire directory on an expired
+    // 60-second marker, even if a separate client has updated the catalog.
+    assert_eq!(
+        db.query_row("SELECT checked FROM bundles_v2", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    p.put("doc/ops/new.md", "# Current");
+    let mut got = Value::Null;
+    for _ in 0..100 {
+        got = s.push(json!({"query":"Current"}));
+        if got["rows"].as_array().is_some_and(|v| !v.is_empty()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    assert_eq!(got["rows"][0][0], "project:ops/new.md");
+    assert_eq!(s.call(json!({"id":"project:other/b.md"}))["isError"], true);
+    s.done();
+}
