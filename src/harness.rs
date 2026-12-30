@@ -1,6 +1,7 @@
 use super::*;
 pub(crate) mod mcp;
 mod page;
+mod snippets;
 mod stream;
 use clap::CommandFactory;
 use serde_json::{Value, json};
@@ -80,6 +81,9 @@ pub struct Request {
     /// Return description and tags with a search hit, or metadata for an ID
     #[arg(long, conflicts_with = "section")]
     summary: bool,
+    /// Quote one matching body line per ranked ID. --cite includes the revision. Follow next for more IDs.
+    #[arg(long,conflicts_with_all=["section","summary","focus","evidence","full","inspect","handoffs","line"])]
+    snippets: bool,
     /// Resolve a unique title and heading locally, or follow a confident single-document decision
     #[arg(long, conflicts_with_all=["section","summary"])]
     focus: bool,
@@ -176,7 +180,7 @@ pub fn schema(context_only: bool) -> Result<()> {
         "next":"optional offset within this result set",
         "levels":["tree","summary","outline/inspect","read","full"],
         "rows":{"handoffs":["id","goal","next action","date"],"inspect":["revision, review, input, source or link","values"],"evidence":["id","body or null if the page exceeds the budget"],"skip":[],"tree":["key","count or title"],"grep":["id","line","preview"],
-        "search":["id","title"],"summary":["id","title","description","tags"],
+        "search":["id","title"],"snippets":["id","line or null","character offset or null","exact quote or null","revision if --cite"],"summary":["id","title","description","tags"],
         "outline":["section","depth","heading"]},
         "read":"text with id and section. With --cite or --line, lines is the inclusive one-based source range of this chunk. Resume with the same selector and --offset next.",
         "revision":"optional file digest on --cite. Pass --if-revision with a document ID to reject stale reads.",
@@ -302,6 +306,9 @@ fn pack_rows(
         out["rows"] = Value::Array(rows);
         while !fits(&out)? {
             let items = out["rows"].as_array_mut().unwrap();
+            if kind == "snippets" && items.len() == 1 && snippets::shrink(&mut items[0], &r.query) {
+                continue;
+            }
             if kind == "evidence" && items.len() == 1 && !items[0][1].is_null() {
                 items[0][1] = Value::Null;
                 continue;
@@ -474,10 +481,10 @@ fn one(
             "--follow-links requires --evidence all or gated"
         );
     }
-    if r.evidence.is_some() || r.exact {
+    if r.evidence.is_some() || r.exact || r.snippets {
         ensure!(
             matches!(r.via, Via::Auto | Via::Search) && (!scoped || r.via == Via::Search),
-            "--evidence and --exact require a search query"
+            "--evidence, --snippets and --exact require a search query"
         );
         ensure!(!r.focus, "--exact cannot be used with --focus");
         r.via = Via::Search;
@@ -1141,6 +1148,9 @@ fn emit_hits(
         // A miss already validated the catalog (including a requested refresh).
         fallback.refresh = false;
         return browse(&fallback, local, global, cache, r.under.as_deref());
+    }
+    if r.snippets {
+        return snippets::show(r, found, local, global);
     }
     if let Some(policy) = r.evidence {
         let expanded;

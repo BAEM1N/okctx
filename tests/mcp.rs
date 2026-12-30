@@ -125,6 +125,16 @@ fn discover_without_handshake_and_reject_unknown_versions() {
             "bm25"
         ])
     );
+    let read = s.rpc(
+        "tools/call",
+        modern(
+            json!({"name":"okctx_context","arguments":{"query":"One Verify","focus":true}}),
+            version,
+        ),
+    );
+    assert_eq!(payload(read["result"].clone())["text"], "## Verify\nChange");
+    let quoted=s.rpc("tools/call",modern(json!({"name":"okctx_context","arguments":{"query":"Verify","snippets":true,"cite":true}}),version));
+    assert_eq!(payload(quoted["result"].clone())["rows"][0][1], 2);
     let wrong = s.rpc("tools/list", modern(json!({}), "2999-01-01"));
     assert_eq!(wrong["error"]["code"], -32022);
     assert_eq!(wrong["error"]["data"]["requested"], "2999-01-01");

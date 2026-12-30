@@ -27,6 +27,8 @@ enum Line {
 struct Turn {
     query: Option<String>,
     literal: Option<bool>,
+    snippets: Option<bool>,
+    focus: Option<bool>,
     id: Option<String>,
     view: Option<View>,
     section: Option<usize>,
@@ -113,11 +115,27 @@ fn apply(mut r: Request, turn: Turn) -> Result<Request> {
                 );
                 r.under = Some(branch);
             }
+            r.snippets |= turn.snippets.unwrap_or(false);
+            r.focus |= turn.focus.unwrap_or(false);
+            ensure!(
+                !(r.focus && r.snippets)
+                    && (!(r.focus || r.snippets)
+                        || (!r.summary
+                            && r.evidence.is_none()
+                            && matches!(r.via, Via::Auto | Via::Search)))
+                    && !(r.focus
+                        && (r.exact
+                            || r.tree_on_miss
+                            || r.grep_on_miss.is_some()
+                            || r.semantic_on_miss.is_some())),
+                "choose compatible query options"
+            );
             if turn.literal == Some(true) {
                 ensure!(
                     r.via == Via::Auto
                         && !r.exact
                         && !r.focus
+                        && !r.snippets
                         && !r.summary
                         && r.evidence.is_none(),
                     "literal needs automatic routing without passage or summary flags"
@@ -128,7 +146,10 @@ fn apply(mut r: Request, turn: Turn) -> Result<Request> {
             r.query = q;
         }
         (None, Some(id)) => {
-            ensure!(turn.literal.is_none(), "literal requires query");
+            ensure!(
+                turn.literal.is_none() && turn.snippets.is_none() && turn.focus.is_none(),
+                "literal, snippets and focus require query"
+            );
             ensure!(
                 turn.under.is_none(),
                 "under is for queries. Open an explicit folder ID instead"
@@ -165,6 +186,7 @@ fn apply(mut r: Request, turn: Turn) -> Result<Request> {
             );
             r.query = key;
             r.focus = false;
+            r.snippets = false;
             r.summary = false;
             r.mode = None;
             r.exact = false;
@@ -205,14 +227,14 @@ pub(super) fn protocol() -> Value {
         "input":"One JSON string or object per line. Specify query or id, never both.",
         "max_line_bytes":MAX_LINE,
         "shared":["offset","limit","budget","cite"],
-        "query":["under","literal"],
+        "query":["under","literal","snippets","focus"],
         "id":["view","section","line","if_revision"],
         "document_views":["outline","summary","inspect","full"],
         "folder_views":["tree","handoffs"],
         "selectors":"Choose one of view, section, line. Markdown excludes inspect and handoffs. Use --via auto.",
         "bounds":"under may only narrow scope. budget and limit cannot exceed CLI bounds. Policy, paths and providers are fixed.",
         "errors":"One kind=error per bad request. Optional code. Details on stderr.",
-        "examples":[{"query":"release"},{"id":"project:"},{"id":"project:release.md","cite":true},{"id":"project:release.md","section":2,"offset":0},{"id":"project:release.md","line":"8-10"}]
+        "examples":[{"query":"release"},{"query":"release","snippets":true,"cite":true},{"id":"project:"},{"id":"project:release.md","cite":true},{"id":"project:release.md","section":2,"offset":0},{"id":"project:release.md","line":"8-10"}]
     })
 }
 
