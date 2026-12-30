@@ -4,11 +4,24 @@
 
 ## 팀 프로젝트에 연결하기
 
-프로젝트 폴더에서 다음 명령으로 두 줄을 출력한다. Codex는 `AGENTS.md`, Claude Code는 `CLAUDE.md`의 기존 내용 끝에 출력된 두 줄을 한 번만 붙인다. 조직의 기존 지침은 유지한다.
+지침 파일이 있는 폴더에서 실행합니다. OKF 프로젝트라면 `--markdown docs`를 생략하세요. 일반 Markdown 프로젝트는 기존 문서가 있는 폴더를 지정합니다.
 
 ```sh
-okctx agent hook --lang ko
+okctx doctor --markdown docs --check
+okctx connect --target agents --markdown docs --lang ko
 ```
+
+두 번째 명령은 변경 계획만 출력합니다. `path`, `action`과 `lines`의 두 줄을 검토하세요. 적용이 승인되면 아래 `PLAN`을 미리보기의 `plan` 값으로 바꿔 실행합니다. 같은 지침이 이미 적용돼 있으면 다시 쓰지 않습니다.
+
+```sh
+okctx connect --target agents --markdown docs --lang ko --write --expect PLAN
+okctx connect --target agents --markdown docs --lang ko --check
+```
+
+- 지침 파일이 하나면 `--target`을 생략해도 됩니다. 없으면 `AGENTS.md`를 제안합니다. 여러 개라면 `agents`, `agent`, `claude`, `gemini` 중에서 선택하세요.
+- 둘째 줄 끝의 표시로 두 줄의 변경 여부를 확인합니다. 주변 내용은 보존하며, 관리 중인 두 줄을 직접 수정했다면 수동 검토를 요청합니다. 직접 붙여 넣은 동일한 두 줄에는 관리 표시를 추가하지 않습니다.
+- 제거할 때는 `okctx connect --target agents --remove`로 변경 계획을 보고 새 `plan` 값으로 `--write --expect PLAN`을 붙여 실행합니다. 파일은 남습니다. 일반 Markdown 폴더에 참고 문서가 없으면 `no_docs`를 반환하고 지침을 바꾸지 않습니다.
+- 직접 복사할 때는 `okctx agent hook --lang ko`로 출력합니다. 도구 호출이나 질문별 안내가 필요하면 [MCP와 프롬프트 훅](Integrations-KO.md)을 확인하세요.
 
 실행 파일에 지침이 들어 있다. 프로젝트 문서나 네트워크가 없어도 에이전트는 필요할 때 아래 명령으로 세부 규칙을 가져올 수 있다.
 
@@ -20,7 +33,7 @@ okctx agent hook --lang ko
 
 ## 개인 환경에서 사용하기
 
-`okctx hook`은 프로젝트와 개인 번들을 함께 검색하고 설정된 제공자를 사용하는 짧은 지침을 출력한다. 개인 자료를 포함해도 되는 작업에서만 사용한다. `--scope project`는 문서 범위를 제한하고 `--decision off`는 검색어의 게이트웨이 전송을 막는다. 두 옵션의 역할이 다르다.
+`okctx hook`은 프로젝트와 개인 번들을 함께 검색하고 설정된 제공자를 사용하는 짧은 지침을 출력한다. 개인 자료를 포함해도 되는 작업에서만 사용한다. 비공개 자료에는 `--scope project --decision off`를 사용하고 `--mode remote`, `--evidence jev`, `--evidence gated`를 생략하세요.
 
 ## 배포 확인 질문에 답하기
 
@@ -72,3 +85,9 @@ okctx handoff next.md --goal "릴리스 점검" --done "태그 확인" --check "
 ```
 
 두 session 명령은 --budget, --limit, --offset으로 출력을 제한한다. ID 옆의 null은 본문 정보가 예산을 넘었다는 뜻이다. --configured는 설치 설정에서 해당 절차가 꺼져 있으면 skip을 반환한다. 수동 명령은 언제든 실행할 수 있다. 자동 실행은 에이전트가 지침을 따를 때만 일어나며 CLI는 별도 프로세스를 설치하지 않는다.
+
+## 기존 절차서 연결
+
+OKF 번들을 아직 만들지 않았다면 프로젝트 루트에서 `okctx agent hook --markdown docs --lang ko --if-present`를 실행한다. 두 줄을 검토한 뒤 지침 파일에 추가한다. `docs` 대신 실제 규칙 폴더를 지정한다. 먼저 [폴더 목록과 목차](Markdown-KO.md)를 확인하면 검색어와 원문의 언어가 달라도 출발점을 찾을 수 있다. 필수 읽기와 승인 절차는 그대로 유지한다. 명령이 아무것도 출력하지 않으면 기존 지침을 그대로 둔다.
+
+에이전트가 첫 검색어를 정하기 어려운 경우 위 명령에 `--map-bytes 500`을 추가한다. 두 번째 줄 끝에 최대 500바이트의 경로 ID 예시를 함께 전달한다. 파일 이름이 공개 가능한지 확인하고 문서 구조가 바뀌면 다시 생성한다. [지침 예시와 제한](Markdown-KO.md)

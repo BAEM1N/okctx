@@ -8,6 +8,8 @@
 
 ## How a question becomes evidence
 
+Already have manuals? Start with [ordinary Markdown](Markdown.md). Use the [benchmark guide](Benchmarks.md) to evaluate an integration.
+
 Imagine a release checklist with dozens of procedures. Your agent needs to know which build to check. Returning the entire checklist wastes context and can mix unrelated instructions into the answer.
 
 1. **Find a document.** Search titles, tags and descriptions. Get a short list of IDs.
@@ -44,13 +46,14 @@ my-project/
         └── restore.md      project:ops/restore.md
 ```
 
-Personal notes under `$HOME/.okf` use the `global:` prefix. Shared workflows should use `--scope project --decision off` to restrict both document access during search and query transmission.
+Personal notes under `$HOME/.okf` use the `global:` prefix. For private project data, use `--scope project --decision off`. Omit `--mode remote`, `--evidence jev` and `--evidence gated`.
 
 ## Choose a workflow
 
 | Goal | Guide |
 |---|---|
 | Adopt okctx in an existing repository | [Installation](Start.md) and [agent setup](Agents.md) |
+| Add an MCP tool or prompt-time suggestions | [Connect Codex and Claude Code](Integrations.md) |
 | Turn a verified fix into a reusable procedure | [Write and revise documents](Capture.md) |
 | Improve matches for paraphrases | [Search and CPU models](Search.md) |
 | Understand what leaves your machine | [Decision routing](Decision.md) |
@@ -60,7 +63,7 @@ Personal notes under `$HOME/.okf` use the `global:` prefix. Shared workflows sho
 
 ### Can okctx work offline?
 
-Yes. Once installed, BM25, literal search, section reads and built-in agent instructions run locally. Embedding setup needs the model files. Remote Decision sends a query to the configured provider. Use `--decision off` and omit `--evidence jev` for private searches.
+Yes. Once installed, BM25, literal search, section reads and built-in agent instructions run locally. Embedding setup needs the model files. `--decision off` disables query routing only. `--mode remote` may send the query, titles and descriptions. Either `--evidence jev` or `--evidence gated` can send the query and up to 1,200 characters of the first passage.
 
 ### Does a 500-unit budget mean 500 tokens?
 
@@ -68,4 +71,4 @@ The default counts UTF-8 bytes of the JSON response. To count tokens with a spec
 
 ### Can I keep personal notes out of a team session?
 
-Use `okctx agent hook` to print the project-only instructions. For manual search, combine `--scope project` with `--decision off`. Omit `--evidence jev` to prevent passage transmission.
+Use `okctx agent hook` to print the project-only instructions. For private project data, use `--scope project --decision off`. Omit `--mode remote`, `--evidence jev` and `--evidence gated`.

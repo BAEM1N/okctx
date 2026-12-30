@@ -22,7 +22,7 @@
 <script defer src="search.js"></script><script defer src="{{prefix}}assets/docs.js"></script>
 </head>
 <body>
-{% set groups=['시작하기','사용 가이드','참조'] if ko else ['Getting started','Guides','Reference'] %}
+{% set groups={'index': '시작하기' if ko else 'Getting started', 'Markdown': '사용 가이드' if ko else 'Guides', 'Benchmarks': '참조' if ko else 'Reference'} %}
 {% set find='문서 검색' if ko else 'Search docs' %}
 <a class="skip" href="#main">{{'본문으로' if ko else 'Skip to content'}}</a>
 <header><div class="bar">
@@ -37,14 +37,16 @@
 </div></header>
 <div class="layout">
 <nav id="side" aria-label="{{'문서' if ko else 'Documentation'}}">
+{% set current=namespace(label='') %}
 {% for item in nav %}
-{% if loop.index0 in [0,3,8] %}<strong>{{groups[[0,3,8].index(loop.index0)]}}</strong>{% endif %}
+{% if loop.index0<=pos and item.key in groups %}{% set current.label=groups[item.key] %}{% endif %}
+{% if item.key in groups %}<strong>{{groups[item.key]}}</strong>{% endif %}
 <a href="{{item.href}}" {% if pos==loop.index0 %}aria-current="page"{% endif %}>{{item.icon}}{{item.name}}</a>
 {% endfor %}
 <div class="external"><a href="{{wiki}}">{{icon['book-open']}}GitHub Wiki {{icon['external-link']}}</a><a href="{{repo}}">{{icon.code}}GitHub {{icon['external-link']}}</a></div>
 </nav>
 <main id="main">
-<div class="crumb">{{groups[0 if pos<3 else 1 if pos<8 else 2]}} {{icon['chevron-right']}} {{nav[pos].name}}</div>
+<div class="crumb">{{current.label}} {{icon['chevron-right']}} {{nav[pos].name}}</div>
 <article>
 <div class="{{'hero' if not pos else 'intro'}}">
 <h1>{{heading}}</h1>

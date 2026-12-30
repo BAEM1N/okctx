@@ -8,6 +8,8 @@
 
 ## 질문에서 근거까지
 
+이미 작성해 둔 문서가 있다면 [일반 Markdown 조회](Markdown-KO.md)부터 시작한다. 실제 도입 효과는 [벤치마크 읽기](Benchmarks-KO.md)에서 확인한다.
+
 배포 체크리스트에 수십 가지 절차가 있다고 가정해 봅시다. 에이전트에게 필요한 정보는 지금 실행 중인 빌드를 확인하는 방법 한 가지입니다. 문서 전체를 대화에 넣으면 관련 없는 절차까지 읽게 됩니다.
 
 1. **문서 찾기** — 제목, 태그, 설명을 검색해서 후보 ID를 얻습니다.
@@ -44,13 +46,14 @@ my-project/
         └── restore.md      project:ops/restore.md
 ```
 
-`$HOME/.okf`의 개인 메모에는 `global:`이 붙습니다. 팀 작업에서는 `--scope project --decision off`를 함께 사용해 프로젝트만 검색하고 질의 전송을 끌 수 있습니다.
+`$HOME/.okf`의 개인 메모에는 `global:`이 붙습니다. 비공개 자료에는 `--scope project --decision off`를 사용하고 `--mode remote`, `--evidence jev`, `--evidence gated`를 생략하세요.
 
 ## 목적에 맞는 가이드
 
 | 하려는 일 | 읽을 문서 |
 |---|---|
 | 기존 프로젝트에 적용하기 | [설치](Start-KO.md)와 [에이전트 연결](Agents-KO.md) |
+| MCP 도구 또는 질문별 참조 안내 설정하기 | [Codex와 Claude Code 연동](Integrations-KO.md) |
 | 검증한 해결 방법을 팀 지식으로 남기기 | [문서 작성과 개정](Capture-KO.md) |
 | 표현이 다른 질문도 찾기 | [검색과 CPU 모델](Search-KO.md) |
 | 외부에 전송되는 정보 확인하기 | [Decision 라우팅](Decision-KO.md) |
@@ -60,7 +63,7 @@ my-project/
 
 ### 오프라인에서도 쓸 수 있나요?
 
-네. 설치 후 BM25와 본문 검색, 절 읽기, 내장 에이전트 지침은 로컬에서 동작합니다. 임베딩에는 모델 파일이 필요합니다. 원격 Decision은 설정한 제공자에 검색어를 보내므로 민감한 검색에는 `--decision off`를 사용하고 본문을 전송하는 `--evidence jev`는 생략하세요.
+네. 설치 후 BM25와 본문 검색, 절 읽기, 내장 에이전트 지침은 로컬에서 동작합니다. 임베딩에는 모델 파일이 필요합니다. `--decision off`는 질의 라우팅만 끕니다. `--mode remote`는 검색어와 제목·설명을, `--evidence jev`와 `--evidence gated`는 검색어와 첫 본문 최대 1,200자를 전송할 수 있습니다.
 
 ### 예산 500은 토큰 500개인가요?
 
@@ -68,4 +71,4 @@ my-project/
 
 ### 팀 작업에서 개인 메모를 제외하려면 어떻게 하나요?
 
-`okctx agent hook --lang ko`로 프로젝트 전용 지침을 출력하세요. 직접 검색할 때는 `--scope project`로 문서 범위를 지정하고 `--decision off`로 원격 질의 전송을 끕니다.
+`okctx agent hook --lang ko`로 프로젝트 전용 지침을 출력하세요. 비공개 자료에는 `--scope project --decision off`를 사용하고 `--mode remote`, `--evidence jev`, `--evidence gated`를 생략하세요.

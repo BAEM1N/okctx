@@ -4,11 +4,24 @@
 
 ## Connect a shared project
 
-Run this command once. Append the two lines it prints to `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code. Keep existing project instructions.
+Run these commands from the directory containing the instruction file. For an OKF project, omit `--markdown docs`. For ordinary Markdown, use the directory containing the reference material.
 
 ```sh
-okctx agent hook --lang en
+okctx doctor --markdown docs --check
+okctx connect --target agents --markdown docs
 ```
+
+The second command prints a plan. Review `path`, `action` and the two proposed `lines`. When authorized, replace `PLAN` below with the exact `plan` from that preview. Running the same command twice leaves an up-to-date file alone.
+
+```sh
+okctx connect --target agents --markdown docs --write --expect PLAN
+okctx connect --target agents --markdown docs --check
+```
+
+- With one existing instruction file, omit `--target` to reuse it. Without one, the default is `AGENTS.md`. If several are present, select `agents`, `agent`, `claude` or `gemini` explicitly.
+- The second line ends with a checksum marker. Changes elsewhere in the file are preserved. If someone has edited the managed lines, review them manually. Already pasted matching lines remain user-owned.
+- To remove the managed lines, preview `okctx connect --target agents --remove`. Apply the new plan with `--write --expect PLAN`. The file itself stays in place. A Markdown directory with no reference notes produces `no_docs` and is left untouched.
+- To copy the text yourself, use `okctx agent hook --lang en`. To offer the agent a tool or a prompt-time suggestion instead, see [MCP and prompt hooks](Integrations.md).
 
 The binary includes the instructions. Agents can fetch more detail on demand, even without a bundle or network access.
 
@@ -20,7 +33,7 @@ The binary includes the instructions. Agents can fetch more detail on demand, ev
 
 ## Personal use
 
-`okctx hook` prints a shorter Korean instruction that uses the configured provider and searches both bundles. Use it only if personal notes may be included. A project scope restricts which documents are searched. The independent `--decision off` flag keeps queries off the gateway.
+`okctx hook` prints a shorter Korean instruction that uses the configured provider and searches both bundles. Use it only if personal notes may be included. A project scope restricts which documents are searched. For private project data, use `--scope project --decision off`. Omit `--mode remote`, `--evidence jev` and `--evidence gated`.
 
 ## Walk through a release check
 
@@ -72,3 +85,9 @@ okctx handoff next.md --goal "Release checks" --done "Checked tag" --check "Buil
 ```
 
 Both commands support --budget, --limit and --offset. A null after an ID means the row exceeded the budget. With --configured the command returns skip if its setup option is off. Manual commands always work. Session steps rely on the agent following the hook. No background service is installed.
+
+## Connect an existing manual
+
+Run `okctx agent hook --markdown docs --if-present` from the project root. Use the actual rules directory in place of `docs`. Review the two printed lines before adding them to your instruction file. Start with [folder IDs and headings](Markdown.md) if the query and the manual use different languages. Keep mandatory reads and approval steps intact. Leave existing instructions unchanged if the command prints nothing.
+
+When the first query is hard to phrase, add `--map-bytes 500` to include up to 500 bytes of sample IDs on the second line. Check that names can be shared and regenerate the hook after reorganizing the tree. See [examples and limits](Markdown.md).

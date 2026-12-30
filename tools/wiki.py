@@ -15,7 +15,7 @@ base = "https://github.com/" + args.repo + "/wiki/"
 targets = {k: k.replace("index", "Home") for k in pages}
 sidebar = []
 output = {}
-order = ["index", "Start", "Agents", "Context", "Capture", "Search", "Decision", "Evidence", "CLI", "Audit"]
+order = ["index", "Start", "Agents", "Markdown", "Integrations", "Context", "Capture", "Search", "Decision", "Evidence", "Benchmarks", "CLI", "Audit"]
 if set(pages) != set(order) | {k + "-KO" for k in order}:
     raise SystemExit("Update the sidebar order and language pairs")
 for ko in (False, True):
