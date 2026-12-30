@@ -15,6 +15,71 @@ struct Session {
     graph_pages: Option<[Option<ann::GraphPage>; 2]>,
     validated: Option<std::collections::HashSet<PathBuf>>,
     observed: Vec<PathBuf>,
+    pages: Pages,
+}
+
+// Keep a small window of verified path bytes for one foreground session.
+// The tag binds bundle, high key and bytes. The current transaction still
+// selects the eligible tags on every call, including after a rename.
+type Tag = [u8; 32];
+type Entry = std::rc::Rc<[u8]>;
+
+#[derive(Default)]
+struct Pages {
+    data: std::collections::HashMap<Tag, Entry>,
+    order: std::collections::VecDeque<Tag>,
+    used: usize,
+}
+impl Pages {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    fn push(&mut self, tag: Tag, page: &[u8]) {
+        if page.len() > Self::LIMIT || self.data.contains_key(&tag) {
+            return;
+        }
+        while self.used + page.len() > Self::LIMIT || self.data.len() >= 128 {
+            let Some(key) = self.order.pop_front() else {
+                return;
+            };
+            if let Some(old) = self.data.remove(&key) {
+                self.used -= old.len()
+            }
+        }
+        self.data.insert(tag, Entry::from(page));
+        self.order.push_back(tag);
+        self.used += page.len();
+    }
+}
+pub(crate) fn path_page(tag: &Tag) -> Option<Entry> {
+    SESSION.with(|s| s.borrow().as_ref()?.pages.data.get(tag).cloned())
+}
+pub(crate) fn save_page(tag: Tag, bytes: &[u8]) {
+    SESSION.with(|s| {
+        if let Some(session) = s.borrow_mut().as_mut() {
+            session.pages.push(tag, bytes)
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pages_have_a_session_wide_byte_and_entry_limit() {
+        let mut pages = Pages::default();
+        let data = vec![3; 32 * 1024];
+        for n in 0..100u8 {
+            pages.push([n; 32], &data);
+        }
+        assert_eq!(pages.used, Pages::LIMIT);
+        assert_eq!(pages.data.len(), 64);
+        assert!(!pages.data.contains_key(&[0; 32]));
+        for n in 100..255u8 {
+            pages.push([n; 32], &[1]);
+        }
+        assert_eq!(pages.data.len(), 128);
+        assert_eq!(pages.order.len(), 128);
+        assert_eq!(pages.used, 128);
+    }
 }
 
 pub(crate) fn take_snapshot(cache: &Path, slot: usize) -> Option<postings::Snapshot> {
@@ -113,6 +178,7 @@ pub fn stream(cache: &Path, stable: bool) -> StreamGuard {
             graph_pages: stable.then_some([None, None]),
             validated: stable.then(std::collections::HashSet::new),
             observed: Vec::new(),
+            pages: Pages::default(),
         })
     });
     StreamGuard

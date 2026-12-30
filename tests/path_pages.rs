@@ -78,6 +78,55 @@ fn incremental_pages_are_exact_across_boundaries_and_visibility_changes() {
     let initial = pages(&db);
     assert!(initial.len() >= 3);
     assert_eq!(prepared["path_pages"], initial.len());
+    let stream = p.stream(
+        &["--explain"],
+        r#"{"query":"release","path":"contains","count":true}
+{"query":"release","path":"contains","count":true}
+{"query":"nonexistent-9999-filename","path":"contains"}
+"#,
+    );
+    let log = String::from_utf8(stream.stderr).unwrap();
+    assert!(
+        log.contains(&format!("loaded={} skipped=0 reused=0", initial.len())),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!("loaded=0 skipped=0 reused={}", initial.len())),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!("loaded=0 skipped={} reused=0", initial.len())),
+        "{log}"
+    );
+    let replies = String::from_utf8(stream.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0]["rows"], json!([[1650]]));
+    assert_eq!(replies[0], replies[1]);
+    assert_eq!(replies[2]["rows"], json!([]));
+    // Damage all filter payloads without touching their path pages. A
+    // negative result from a corrupt mask must never exclude a real path.
+    db.execute("UPDATE path_masks_v1 SET bits=zeroblob(length(bits))", [])
+        .unwrap();
+    assert_eq!(
+        search(&p, "release", &["--count"]),
+        (before[4].0.clone(), true)
+    );
+    db.execute("DROP TABLE path_masks_v1", []).unwrap();
+    assert_eq!(
+        search(&p, "release", &["--count"]),
+        (before[4].0.clone(), false)
+    );
+    assert_eq!(warm(), prepared);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM path_masks_v1", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        initial.len() as i64
+    );
     for ((q, a), (old, _)) in queries.into_iter().zip(&before) {
         assert_eq!(search(&p, q, a), (old.clone(), true), "{q} {a:?}");
     }

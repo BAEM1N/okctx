@@ -5,6 +5,9 @@ use memchr::{memchr, memmem::Finder, memrchr};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
 
+#[path = "path_filter.rs"]
+mod filter;
+
 const PAGE: usize = 32 * 1024;
 const MIN_PATHS: i64 = 1024;
 const MAX_EDITS: usize = 1024;
@@ -55,6 +58,8 @@ fn stamp(bundle: i64, tail: &str, data: &[u8]) -> blake3::Hash {
 // Read keys directly from the covering index, in binary path order. Keep a
 // page's last path as its high key. NUL is impossible in a file name.
 fn write_range(db: &Connection, bundle: i64, after: &str, through: Option<&str>) -> Result<()> {
+    // The first edit can come from a catalog created before page filters.
+    db.execute_batch(filter::SCHEMA)?;
     let mut keys = db.prepare_cached(
         "SELECT path FROM docs_v2 INDEXED BY docs_path_lengths
        WHERE bundle=?1 AND meta IS NOT NULL AND path>?2 AND path<=coalesce(?3,x'') ORDER BY path",
@@ -65,12 +70,9 @@ fn write_range(db: &Connection, bundle: i64, after: &str, through: Option<&str>)
     let mut put = |data: &[u8]| -> Result<()> {
         let keys = data.strip_suffix(&[0]).context("missing path terminator")?;
         let tail = std::str::from_utf8(&keys[memrchr(0, keys).map_or(0, |i| i + 1)..])?;
-        insert.execute(params![
-            bundle,
-            tail,
-            stamp(bundle, tail, data).as_bytes(),
-            data
-        ])?;
+        let hash = stamp(bundle, tail, data);
+        insert.execute(params![bundle, tail, hash.as_bytes(), data])?;
+        filter::write(db, bundle, tail, hash.as_bytes(), data)?;
         Ok(())
     };
     let mut page = Vec::with_capacity(PAGE);
@@ -125,6 +127,7 @@ fn rebuild(db: &Connection, bundle: i64, revision: i64) -> Result<Stats> {
 
 pub(crate) fn prepare(db: &mut Connection, bundle: i64) -> Result<(i64, Stats)> {
     db.execute_batch(SCHEMA)?;
+    db.execute_batch(filter::SCHEMA)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let rev = tx.query_row(
         "SELECT revision FROM bundles_v2 WHERE id=?",
@@ -132,7 +135,12 @@ pub(crate) fn prepare(db: &mut Connection, bundle: i64) -> Result<(i64, Stats)> 
         |r| r.get(0),
     )?;
     let stats = match current(&tx, bundle, rev)? {
-        Some(s) => s,
+        Some(s) => {
+            if s.pages > 0 {
+                filter::backfill(&tx, bundle)?;
+            }
+            s
+        }
         None => rebuild(&tx, bundle, rev)?,
     };
     tx.commit()?;
@@ -240,17 +248,40 @@ fn visit(
     Ok(true)
 }
 
-// Always called in the same read transaction as scope and cache validation.
-// A miss, invalidated page or interrupted migration discards the entire
-// attempted projection. The caller retries using the normal covering index.
+// A count has no projected path. For a bundle root, walk matched byte
+// offsets and skip duplicate matches without decoding or allocating IDs.
+fn tally(data: &[u8], finder: &Finder<'_>) -> Result<i64> {
+    let (mut end, mut count) = (0, 0);
+    for at in finder.find_iter(data) {
+        if at < end {
+            continue;
+        }
+        end = at + memchr(0, &data[at..]).context("missing path terminator")? + 1;
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[derive(Default)]
+pub(crate) struct Scan {
+    pub matches: i64,
+    pub loaded: usize,
+    pub skipped: usize,
+    pub reused: usize,
+}
+
+// Only headers and small membership filters are accessed unconditionally.
+// A negative filter skips the payload. A positive may be a collision and
+// always goes through literal matching on a verified page.
 pub(crate) fn scan(
     db: &Connection,
     bundle: i64,
     folder: &str,
     high: Option<&str>,
     needle: &str,
+    count: bool,
     mut emit: impl FnMut(&str) -> bool,
-) -> Result<bool> {
+) -> Result<Option<Scan>> {
     ensure!(
         !needle.is_empty() && !needle.contains('\0'),
         "invalid path fragment"
@@ -259,33 +290,85 @@ pub(crate) fn scan(
         .prepare_cached("SELECT revision FROM bundles_v2 WHERE id=?")?
         .query_row([bundle], |r| r.get(0))?;
     let Some(stats) = current(db, bundle, revision)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if stats.pages <= 0 || stats.bytes <= 0 {
-        return Ok(false);
+        return Ok(None);
     }
     let finder = Finder::new(needle);
-    let mut select = db.prepare_cached(
-        "SELECT tail,stamp,data FROM path_chunks_v1 WHERE bundle=? AND tail>=? ORDER BY tail",
+    let probe = filter::Probe::new(needle.as_bytes());
+    let mut headers = db.prepare_cached(
+        "SELECT p.tail,p.stamp,length(p.data),m.bits FROM path_chunks_v1 p
+         LEFT JOIN path_masks_v1 m ON p.bundle=m.bundle AND p.tail=m.tail
+         WHERE p.bundle=? AND p.tail>=? ORDER BY p.tail",
     )?;
-    let mut rows = select.query(params![bundle, folder])?;
+    let mut read =
+        db.prepare_cached("SELECT data FROM path_chunks_v1 WHERE bundle=? AND tail=?")?;
+    let mut rows = headers.query(params![bundle, folder])?;
     let (mut seen, mut size) = (0, 0);
+    let mut scan = Scan::default();
+    let streaming = store::streaming();
     while let Some(row) = rows.next()? {
         let tail = row.get_ref(0)?.as_str()?;
-        let bytes = row.get_ref(2)?.as_blob()?;
-        ensure!(
-            row.get_ref(1)?.as_blob()? == stamp(bundle, tail, bytes).as_bytes(),
-            "invalid path page"
-        );
+        let tag: &[u8; 32] = row
+            .get_ref(1)?
+            .as_blob()?
+            .try_into()
+            .context("invalid path tag")?;
         seen += 1;
-        size += bytes.len() as i64;
-        if !visit(bytes, &finder, folder.as_bytes(), &mut emit)?
-            || high.is_some_and(|end| tail >= end)
+        size += row.get::<_, i64>(2)?;
+        let last = high.is_some_and(|end| tail >= end);
+        if row
+            .get_ref(3)?
+            .as_blob()
+            .is_ok_and(|bits| probe.excludes(tag, bits))
         {
-            return Ok(true);
+            scan.skipped += 1;
+        } else {
+            let cached = if streaming {
+                store::path_page(tag)
+            } else {
+                None
+            };
+            let mut data;
+            let bytes = if let Some(data) = cached.as_deref() {
+                scan.reused += 1;
+                data
+            } else {
+                data = read.query(params![bundle, tail])?;
+                let bytes = data
+                    .next()?
+                    .context("missing path page")?
+                    .get_ref(0)?
+                    .as_blob()?;
+                ensure!(
+                    tag == stamp(bundle, tail, bytes).as_bytes(),
+                    "invalid path page"
+                );
+                if streaming {
+                    store::save_page(*tag, bytes);
+                }
+                scan.loaded += 1;
+                bytes
+            };
+            if count && folder.is_empty() {
+                scan.matches += tally(bytes, &finder)?;
+            } else if !visit(bytes, &finder, folder.as_bytes(), &mut |path| {
+                if count {
+                    scan.matches += 1;
+                    true
+                } else {
+                    emit(path)
+                }
+            })? {
+                return Ok(Some(scan));
+            }
+        }
+        if last {
+            return Ok(Some(scan));
         }
     }
-    Ok(!folder.is_empty() || (seen, size) == (stats.pages, stats.bytes))
+    Ok((!folder.is_empty() || (seen, size) == (stats.pages, stats.bytes)).then_some(scan))
 }
 
 #[cfg(test)]
@@ -313,6 +396,12 @@ mod tests {
                     .filter(|p| p.strip_prefix(folder).is_some_and(|x| x.contains(q)))
                     .copied()
                     .collect::<Vec<_>>();
+                if folder.is_empty() {
+                    assert_eq!(
+                        tally(all.as_bytes(), &Finder::new(q)).unwrap(),
+                        expected.len() as i64
+                    );
+                }
                 let mut got = vec![];
                 assert!(
                     visit(

@@ -46,43 +46,53 @@ impl<'a> Filter<'a> {
         };
         let max = r.limit.unwrap_or(5) as usize + 1;
         let mut skip = r.offset;
-        let mut count = 0i64;
+        let mut report = path_index::Scan::default();
         let mut out = Vec::new();
         for &(scope, bundle) in keys {
-            if !path_index::scan(
+            let Some(scan) = path_index::scan(
                 db,
                 bundle,
                 &self.low,
                 self.high.as_deref(),
                 needle,
+                r.count,
                 |path| {
-                    if r.count {
-                        count += 1;
-                    } else if skip > 0 {
+                    if skip > 0 {
                         skip -= 1;
                     } else {
                         out.push(json!([format!("{scope}:{path}")]));
                     }
                     out.len() < max
                 },
-            )? {
+            )?
+            else {
                 return Ok(None);
-            }
+            };
+            report.matches = report
+                .matches
+                .checked_add(scan.matches)
+                .context("catalog too large")?;
+            report.skipped += scan.skipped;
+            report.reused += scan.reused;
+            report.loaded += scan.loaded;
             if out.len() >= max {
                 break;
             }
         }
+        if r.explain {
+            eprintln!(
+                "sqlite paths: packed pages loaded={} skipped={} reused={}",
+                report.loaded, report.skipped, report.reused
+            );
+        }
         if r.count {
-            out.push(json!([count]))
+            out.push(json!([report.matches]));
         }
         Ok(Some(out))
     }
     fn page(&self, r: &Request, db: &Connection, keys: &[(&str, i64)]) -> Result<Vec<Value>> {
         ensure!(i64::try_from(r.offset).is_ok(), "offset too large");
         if let Ok(Some(page)) = self.packed(r, db, keys) {
-            if r.explain {
-                eprintln!("sqlite paths: packed pages");
-            }
             return Ok(page);
         }
         // The index covers path, bundle and the live-document predicate.
