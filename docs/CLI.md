@@ -14,8 +14,9 @@
 | `init` | Preview project entry documents. Add `--write` to import missing concepts. |
 | `handoff` · `session` | Draft a handoff, resume a task or check work before closing. |
 | `context` | One JSON object with bounded output. |
+| `find` | Find document IDs by part of a file name or path. [Details](Search.md) |
 | `tree` · `search` · `grep` | Browse folders, rank metadata or find literal body text. |
-| `watch` | Monitor Markdown edits in the foreground. Use `--once` to reconcile the catalog and exit. [Details](Search.md) |
+| `watch` | Monitor Markdown edits in the foreground. Use `--once` to reconcile the catalog and exit, `--warm` to prepare search indexes and `--status` to inspect them. [Details](Search.md) |
 | `outline` · `read` | List numbered headings or read original Markdown. |
 | `template` · `capture` | Generate a skeleton or convert a Markdown note. |
 | `audit` | Review references and possible duplicates. |

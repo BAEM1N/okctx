@@ -51,7 +51,7 @@ args = ["mcp", "--markdown", "/absolute/path/to/docs", "--under", "project:ops/"
 claude mcp add --transport stdio --scope local okctx -- okctx mcp --markdown "/absolute/path/to/docs" --under project:ops/ --budget 500 --limit 3
 ```
 
-OKF 번들은 `okctx mcp --project "/absolute/path/to/okf"`로 지정합니다. 개인 문서를 포함하려면 `--scope global` 또는 `--scope both`를 명시해야 합니다. `--markdown`과는 함께 쓸 수 없습니다. 시작할 때 필요한 최소 폴더만 열어 두세요. 도구가 반환한 파일 이름이나 인용문은 클라이언트를 통해 모델에 전달될 수 있습니다.
+OKF 번들은 `okctx mcp --project "/absolute/path/to/okf"`로 지정합니다. 개인 문서를 포함하려면 `--scope global` 또는 `--scope both`를 명시해야 합니다. `--markdown`과는 함께 쓸 수 없습니다. 시작할 때 필요한 최소 폴더만 열어 두세요. `--watch`를 붙이면 서버가 열려 있는 동안 바뀐 파일을 다음 요청에 반영합니다. 도구가 반환한 파일 이름이나 인용문은 클라이언트를 통해 모델에 전달될 수 있습니다.
 
 ## 필요한 만큼 읽기
 

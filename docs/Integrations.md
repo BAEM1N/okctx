@@ -51,7 +51,7 @@ For [Claude Code](https://code.claude.com/docs/en/mcp), run this in the intended
 claude mcp add --transport stdio --scope local okctx -- okctx mcp --markdown "/absolute/path/to/docs" --under project:ops/ --budget 500 --limit 3
 ```
 
-For an OKF source, use `okctx mcp --project "/absolute/path/to/okf"`. Personal notes require an explicit `--scope global` or `--scope both`. Never combine those with `--markdown`. Start the server with the narrowest useful folder. The host can send tool outputs to its model, including requested quotes and document names.
+For an OKF source, use `okctx mcp --project "/absolute/path/to/okf"`. Personal notes require an explicit `--scope global` or `--scope both`. Never combine those with `--markdown`. Start the server with the narrowest useful folder. Add `--watch` to apply file changes to the next request while the server is running. The host can send tool outputs to its model, including requested quotes and document names.
 
 ## Read just enough
 

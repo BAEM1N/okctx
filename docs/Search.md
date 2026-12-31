@@ -32,6 +32,45 @@ The first command compares file sizes and modification times once. The second ru
 
 Watch defaults to the project. Select `--scope global` or `--scope both` for other scopes. Only bundles present at startup are watched. Each JSON line reports `ready`, `delta`, `reconciled` or `checked` with a revision. Stop with Ctrl+C. Installation registers no background service.
 
+## Find a file by name
+
+Use `find` when you know part of a file name or path. It returns document IDs without opening any body.
+
+```sh
+okctx find release --scope project
+okctx find ops/ --prefix --scope project --count
+okctx find deploy --markdown docs --limit 10
+```
+
+Matching is case-sensitive, and characters such as `*` and `%` are literal. `--prefix` compares only the start of the relative path. `--count` returns the total instead of IDs. To read the next page, pass the returned `next` value to `--offset`. `find` returns the same result as `context --via path`.
+
+With 1,024 or more documents, prepare the path index once. Later searches and watchers update only the ranges that changed.
+
+```sh
+okctx watch --once --warm
+okctx watch --status
+```
+
+`--status` reports the document count and prepared index sizes from the last indexed revision. It does not check the source folder, so it does not show that files are current. If `path_pages` is 0 there is no path index, and `find` scans the path list in SQLite.
+
+Keep a session open for repeated lookups. Send one JSON string per line on stdin and read one response per line.
+
+```sh
+okctx find - --stream --watch --scope project
+```
+
+With `--watch`, file changes apply to the next request while the session is open. Watching ends when the input closes, and no service is registered. `context - --stream` and `mcp` accept the same flag.
+
+Median time to find a file by part of its name in 50,000 synthetic documents (Linux, prepared index). The earlier build predates the path index.
+
+| How it runs | Earlier | Current |
+|---|---:|---:|
+| A new command each time | 24.52 ms | 9.88 ms |
+| First request in an open session | 23.61 ms | 7.34 ms |
+| Request 33 onward in an open session | 8.12 ms | 0.11 ms |
+
+All 14,040 responses matched byte for byte across the two builds. Initial preparation took about 5.4 seconds, and the index file grew by 1.1 MiB. Lookups that were already fast, such as those in a 32-document folder, barely change. Reproduce with `bench/paired_path_streams.py`.
+
 ## Search within one folder
 
 ```sh

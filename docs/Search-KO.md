@@ -32,6 +32,45 @@ okctx watch --scope project --debounce-ms 150
 
 감시 기본 범위는 프로젝트다. `--scope global` 또는 `--scope both`로 변경한다. 시작 시 존재하는 번들만 감시한다. JSON 한 줄에 `ready`, `delta`, `reconciled` 또는 `checked`와 리비전을 반환한다. Ctrl+C로 종료한다. 설치 시 서비스를 등록하지 않는다.
 
+## 파일명으로 바로 찾기
+
+파일명이나 경로의 일부를 알면 `find`를 쓴다. 본문을 열지 않고 문서 ID만 반환한다.
+
+```sh
+okctx find release --scope project
+okctx find ops/ --prefix --scope project --count
+okctx find 배포 --markdown docs --limit 10
+```
+
+대소문자를 구분하며 `*`나 `%`도 글자 그대로 찾는다. `--prefix`는 상대 경로의 앞부분만 비교한다. `--count`는 ID 대신 전체 개수를 반환한다. 다음 페이지는 응답의 `next`를 `--offset`에 넣어 읽는다. `find`는 `context --via path`와 같은 결과를 낸다.
+
+문서가 1,024개 이상이면 경로 색인을 한 번 준비해 둔다. 이후 검색과 감시가 바뀐 구간만 갱신한다.
+
+```sh
+okctx watch --once --warm
+okctx watch --status
+```
+
+`--status`는 마지막으로 색인한 문서 수와 준비된 색인 크기를 보여 준다. 원본 폴더를 다시 확인하지 않으므로 파일이 최신이라는 뜻은 아니다. `path_pages`가 0이면 경로 색인이 없는 상태이고, 이때 `find`는 SQLite 경로 목록을 훑는다.
+
+여러 번 찾을 때는 세션을 열어 둔다. 표준 입력에 JSON 문자열을 한 줄씩 보내면 응답도 한 줄씩 나온다.
+
+```sh
+okctx find - --stream --watch --scope project
+```
+
+`--watch`는 세션이 열려 있는 동안 파일 변경을 다음 요청에 반영하고, 입력이 끝나면 감시도 끝낸다. 별도 서비스는 등록하지 않는다. `context - --stream`과 `mcp`에도 붙일 수 있다.
+
+합성 문서 5만 건(Linux, 준비된 색인)에서 파일명 일부로 찾은 시간의 중앙값이다. 이전 방식은 경로 색인을 넣기 전 빌드다.
+
+| 실행 방식 | 이전 | 현재 |
+|---|---:|---:|
+| 명령을 매번 실행 | 24.52ms | 9.88ms |
+| 열어 둔 세션의 첫 요청 | 23.61ms | 7.34ms |
+| 열어 둔 세션의 33번째 이후 요청 | 8.12ms | 0.11ms |
+
+요청 14,040건의 응답이 두 빌드에서 바이트까지 같았다. 처음 준비하는 데 약 5.4초가 걸렸고 색인 파일은 1.1MiB 늘었다. 문서가 32개뿐인 폴더처럼 원래 빠르던 검색은 거의 달라지지 않는다. 재현 스크립트는 `bench/paired_path_streams.py`다.
+
 ## 폴더 안에서만 검색하기
 
 ```sh

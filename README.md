@@ -57,6 +57,7 @@ flowchart LR
 | Title or tag | `--mode bm25` | IDs and titles |
 | Meaning, but different vocabulary | `--mode semantic` | One or more passages based on score gaps |
 | Filename or service identifier | `--mode hybrid` | Candidates ranked by terms and vectors |
+| Part of a file name or path | `find` | Document IDs |
 | Literal text inside a page | `grep` | Matching lines |
 
 ### Example
