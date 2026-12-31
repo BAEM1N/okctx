@@ -22,6 +22,120 @@ struct Change {
     meta: Option<Meta>,
 }
 
+/// Connection settings for filling an empty cache. Every posting refers to a
+/// document inserted in the same transaction, so per-row foreign key lookups add
+/// only cost. SQLite ignores this pragma inside a transaction.
+struct BulkSettings<'a>(&'a Connection);
+
+impl<'a> BulkSettings<'a> {
+    fn new(db: &'a Connection) -> Result<Self> {
+        let threads = std::thread::available_parallelism().map_or(0, |n| n.get().min(4) - 1);
+        let guard = Self(db);
+        db.execute_batch(&format!(
+            "PRAGMA foreign_keys=OFF; PRAGMA cache_size=-16384; PRAGMA threads={threads};"
+        ))?;
+        Ok(guard)
+    }
+}
+
+impl Drop for BulkSettings<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .execute_batch("PRAGMA foreign_keys=ON; PRAGMA cache_size=-2000; PRAGMA threads=0;");
+    }
+}
+
+/// A changed document with its row and term frequencies ready to insert.
+struct Prepared {
+    path: String,
+    modified: i64,
+    size: i64,
+    meta: Option<String>,
+    len: usize,
+    digest: Option<i64>,
+    terms: Vec<(String, f32)>,
+}
+
+fn prepare_one(change: Change, titled: bool) -> Result<Prepared> {
+    let mut out = Prepared {
+        path: change.path,
+        modified: change.modified,
+        size: change.size,
+        meta: None,
+        len: 0,
+        digest: None,
+        terms: Vec::new(),
+    };
+    if let Some(meta) = change.meta {
+        out.meta = Some(serde_json::to_string(&meta)?);
+        out.digest = titled.then(|| titles::key(&meta.title));
+        let hit = Hit {
+            cosine: None,
+            id: format!("project:{}", out.path),
+            meta,
+            record: None,
+        };
+        let mut tf = HashMap::new();
+        out.len = rank::visit(&hit, |word, w| *tf.entry(word).or_insert(0f32) += w);
+        out.terms = tf.into_iter().collect();
+    }
+    Ok(out)
+}
+
+/// Tokenize off the writer thread and hand documents to `sink` in input order.
+/// Each worker owns every nth batch, and bounded channels cap prepared rows.
+fn prepare(
+    changes: Vec<Change>,
+    titled: bool,
+    mut sink: impl FnMut(Prepared) -> Result<()>,
+) -> Result<()> {
+    const BATCH: usize = 256;
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(5)) - 1;
+    if workers == 0 || changes.len() < BATCH * 4 {
+        return changes
+            .into_iter()
+            .try_for_each(|c| sink(prepare_one(c, titled)?));
+    }
+    let mut queues: Vec<Vec<Vec<Change>>> = (0..workers).map(|_| Vec::new()).collect();
+    let mut changes = changes.into_iter();
+    let mut batches = 0;
+    loop {
+        let batch: Vec<_> = changes.by_ref().take(BATCH).collect();
+        if batch.is_empty() {
+            break;
+        }
+        queues[batches % workers].push(batch);
+        batches += 1;
+    }
+    std::thread::scope(|s| {
+        // Dropping the receivers on an early error releases blocked workers.
+        let ready: Vec<_> = queues
+            .into_iter()
+            .map(|queue| {
+                let (send, receive) = std::sync::mpsc::sync_channel(2);
+                s.spawn(move || {
+                    for batch in queue {
+                        let rows: Result<Vec<_>> =
+                            batch.into_iter().map(|c| prepare_one(c, titled)).collect();
+                        if send.send(rows).is_err() {
+                            return;
+                        }
+                    }
+                });
+                receive
+            })
+            .collect();
+        for i in 0..batches {
+            let rows = ready[i % workers]
+                .recv()
+                .context("index worker stopped")??;
+            rows.into_iter().try_for_each(&mut sink)?;
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn entries(
     root: &Path,
     format: Format,
@@ -379,7 +493,31 @@ fn apply(
     deleted: Vec<String>,
     full: bool,
 ) -> Result<()> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // On a new cache, stream postings into a sequential staging table.
+    // Build each B-tree in key order. Updates never drop an existing index.
+    let db: &Connection = db;
+    let begin =
+        || rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate);
+    let vacant = |db: &Connection| {
+        db.query_row("SELECT NOT EXISTS(SELECT 1 FROM docs_v2)", [], |r| {
+            r.get::<_, bool>(0)
+        })
+    };
+    let mut bulk = full && changes.len() >= 8192 && deleted.is_empty() && vacant(db)?;
+    // Declared before the transaction so that it is dropped after it ends.
+    let mut settings = if bulk {
+        Some(BulkSettings::new(db)?)
+    } else {
+        None
+    };
+    let mut tx = begin()?;
+    if bulk && !vacant(&tx)? {
+        // Another process filled the cache first. Updates rely on cascades.
+        drop(tx);
+        settings.take();
+        bulk = false;
+        tx = begin()?;
+    }
     let dirty = !changes.is_empty() || !deleted.is_empty();
     let paths = path_index::Changes::begin(
         &tx,
@@ -392,14 +530,6 @@ fn apply(
             .chain(deleted.iter().map(|p| (p.as_str(), false))),
     )?;
     ensure!(tx.execute("UPDATE bundles_v2 SET checked=CASE WHEN ? THEN unixepoch() ELSE checked END, revision=revision+? WHERE id=? AND revision=?",params![full,dirty,bundle,revision])?==1,"concurrent index change");
-    // On a new cache, stream postings into a sequential staging table.
-    // Build each B-tree in key order. Updates never drop an existing index.
-    let bulk = full
-        && changes.len() >= 8192
-        && deleted.is_empty()
-        && !tx.query_row("SELECT EXISTS(SELECT 1 FROM docs_v2)", [], |r| {
-            r.get::<_, bool>(0)
-        })?;
     if bulk {
         tx.execute_batch(
             "DROP INDEX IF EXISTS terms_by_doc;
@@ -423,24 +553,8 @@ fn apply(
             }
             del.execute(params![bundle, path])?;
         }
-        for change in changes {
-            let mut tf = HashMap::new();
-            let digest = titles
-                .as_ref()
-                .and_then(|_| change.meta.as_ref().map(|m| titles::key(&m.title)));
-            let (meta, len) = if let Some(meta) = change.meta {
-                let encoded = serde_json::to_string(&meta)?;
-                let hit = Hit {
-                    cosine: None,
-                    id: format!("project:{}", change.path),
-                    meta,
-                    record: None,
-                };
-                let len = rank::visit(&hit, |word, w| *tf.entry(word).or_insert(0f32) += w);
-                (Some(encoded), len)
-            } else {
-                (None, 0)
-            };
+        let titled = titles.is_some();
+        prepare(changes, titled, |change| {
             if !bulk {
                 if let Some(t) = &mut titles {
                     t.remove(&change.path)?;
@@ -452,16 +566,17 @@ fn apply(
                 change.path,
                 change.modified,
                 change.size,
-                meta,
-                len as i64
+                change.meta,
+                change.len as i64
             ])?;
-            if let (Some(index), Some(digest)) = (&mut titles, digest) {
+            if let (Some(index), Some(digest)) = (&mut titles, change.digest) {
                 index.insert(id, digest)?;
             }
-            for (word, f) in tf {
+            for (word, f) in change.terms {
                 term.execute(params![bundle, word, id, f])?;
             }
-        }
+            Ok(())
+        })?;
         if let Some(index) = titles {
             index.finish()?;
         }
@@ -716,7 +831,18 @@ mod tests {
             )
         };
         assert_eq!(count(&db)?, 0);
+        // Later deletes need cascades, so both outcomes must restore them.
+        let settings = |db: &Connection| -> rusqlite::Result<(i64, i64, i64)> {
+            Ok((
+                db.pragma_query_value(None, "foreign_keys", |r| r.get(0))?,
+                db.pragma_query_value(None, "cache_size", |r| r.get(0))?,
+                db.pragma_query_value(None, "threads", |r| r.get(0))?,
+            ))
+        };
+        assert_eq!(settings(&db)?, (1, -2000, 0));
         apply(&mut db, id, 0, batch(false), vec![], true)?;
+        assert_eq!(settings(&db)?, (1, -2000, 0));
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
         let total = count(&db)?;
         assert!(total >= 8192);
         apply(&mut db, id, 1, vec![], vec!["0.md".into()], false)?;
