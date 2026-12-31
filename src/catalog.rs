@@ -3,6 +3,7 @@
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use walkdir::WalkDir;
 
 #[derive(Clone, Copy)]
@@ -156,7 +157,7 @@ fn scan(
     refresh: bool,
     format: Format,
 ) -> Result<Vec<Change>> {
-    let mut changed = Vec::new();
+    let mut stale = Vec::new();
     for entry in entries(root, format) {
         let entry = entry?;
         let path = entry.path();
@@ -177,13 +178,82 @@ fn scan(
         if !refresh && modified != i64::MIN && previous == Some((modified, size)) {
             continue;
         }
-        if !path.canonicalize()?.starts_with(root) {
-            old.insert(key, (0, 0));
-            continue;
+        stale.push((path.to_owned(), key, modified, size));
+    }
+    // Opening a file can wait on a cold disk or an antivirus scan. Overlap those
+    // waits, then merge in walk order so results and errors match a serial scan.
+    let cap = if cfg!(windows) { 8 } else { 4 };
+    let workers = if stale.len() < 64 {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(cap))
+    };
+    let mut changed = Vec::with_capacity(stale.len());
+    for batch in stale.chunks(workers * 64) {
+        let read = |(path, key, modified, size): &(PathBuf, String, i64, i64)| {
+            if !path.canonicalize()?.starts_with(root) {
+                return Ok(None);
+            }
+            read_document(path, key.clone(), *modified, *size, format).map(Some)
+        };
+        let next = AtomicUsize::new(0);
+        let mut done = std::thread::scope(|s| {
+            let work = || {
+                let mut out = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = batch.get(i) else {
+                        return out;
+                    };
+                    out.push((i, read(item)));
+                }
+            };
+            let others = (1..workers).map(|_| s.spawn(work)).collect::<Vec<_>>();
+            let mut all = work();
+            for handle in others {
+                all.extend(handle.join().expect("index reader panicked"));
+            }
+            all
+        });
+        done.sort_unstable_by_key(|r: &(usize, Result<_>)| r.0);
+        for (i, result) in done {
+            match result? {
+                Some((change, valid)) => changed.push(report_yaml(change, valid)),
+                None => {
+                    old.insert(batch[i].1.clone(), (0, 0));
+                }
+            }
         }
-        changed.push(read_change(path, key, modified, size, format)?);
     }
     Ok(changed)
+}
+
+fn report_yaml(change: Change, valid: bool) -> Change {
+    if !valid {
+        eprintln!("invalid YAML: {}", change.path);
+    }
+    change
+}
+
+fn read_document(
+    path: &Path,
+    key: String,
+    modified: i64,
+    size: i64,
+    format: Format,
+) -> Result<(Change, bool)> {
+    let raw = fs::read_to_string(path).with_context(|| key.clone())?;
+    let (meta, valid) = match format.parse(&raw, &key) {
+        Ok(doc) => (doc.map(|d| d.0), true),
+        Err(_) => (None, false),
+    };
+    let change = Change {
+        path: key,
+        modified,
+        size,
+        meta,
+    };
+    Ok((change, valid))
 }
 
 fn read_change(
@@ -193,20 +263,8 @@ fn read_change(
     size: i64,
     format: Format,
 ) -> Result<Change> {
-    let raw = fs::read_to_string(path).with_context(|| key.clone())?;
-    let meta = match format.parse(&raw, &key) {
-        Ok(doc) => doc.map(|d| d.0),
-        Err(_) => {
-            eprintln!("invalid YAML: {key}");
-            None
-        }
-    };
-    Ok(Change {
-        path: key,
-        modified,
-        size,
-        meta,
-    })
+    let (change, valid) = read_document(path, key, modified, size, format)?;
+    Ok(report_yaml(change, valid))
 }
 
 // Events force a re-read even when a tool preserved mtime and file size.
