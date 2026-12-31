@@ -15,6 +15,11 @@ okctx separates ranking from reading. An agent can open a known section directly
 
 [Install](#installation) · [Documentation](https://baem1n.dev/okctx/) · [GitHub Wiki](https://github.com/BAEM1N/okctx/wiki) · [Releases](https://github.com/BAEM1N/okctx/releases)
 
+## Two design goals
+
+1. Keep the Rust CLI lightweight. Use OKF metadata to find candidates, then read only the sections the agent needs.
+2. When enabled, use embeddings to reorder candidates and a decision model to decide whether another passage is worth reading. Evaluate both goals on the same questions, including latency, tokens and answer quality.
+
 ## Choose features
 
 > Ask your agent to “Read [SETUP.md](SETUP.md), show recommended okctx settings and costs, ask only what you need, then wait for my approval before installing.”
@@ -91,7 +96,85 @@ $ okctx context "Is the deployed service healthy?" --scope project --mode adapti
 
 For repeated queries, use `okctx context - --stream --mode semantic --scope project --decision off`. Send one JSON string per line. On an M1, median time went from 775 ms per new process to 145 ms for subsequent queries. The first streaming call still took 749 ms. For linked sources, try `--evidence all --follow-links 1`. Use `--mode cascade` to embed a BM25 shortlist of up to 32 pages at the usual limits.
 
+### Bounded retrieval in the source build
+
+- `--mode staged` scores up to eight BM25 candidates locally, or more if requested. With a limit of one, a unique title match in the shortlist skips inference. Use `--mode cascade` for a larger pool of 32.
+- `--mode remote` explicitly sends the query and up to 32 candidate titles and descriptions to an OpenAI-compatible embeddings endpoint. Set `OKCTX_EMBEDDING_URL` and `OKCTX_EMBEDDING_KEY` separately. `OKCTX_EMBEDDING_MODEL` accepts `embeddinggemma-2` (default) or `qwen3-embedding-0.6b`. SQLite caches vectors by endpoint, model and input. Use `--refresh` if a model changes behind an alias.
+- Use `--stable-index` with `--stream` only on immutable bundles. After the first normal lookup per root, the stream skips periodic filesystem checks. Restart the stream after editing files.
+- `--evidence cautious` keeps close candidates with a local rule. `--evidence gated` uses the same rule and asks Jev only when the score gaps leave room to shorten the list. It can send the query and up to 1,200 characters of the first passage to Jev using `LITELLM_BASE_URL` and `LITELLM_API_KEY`. Comparison questions retain multiple sources. The verdict cache expires after one hour. Use `--evidence auto` to avoid external evidence checks.
+
+```sh
+okctx context "release checklist" --scope project --mode bm25 --limit 3
+okctx context "release checklist" --scope project --mode staged --evidence auto --limit 3 --budget 4096
+# Opt in to remote embedding and evidence checks for approved content only.
+okctx context "release checklist" --scope project --mode remote --evidence gated --limit 3 --budget 4096
+```
+
+Without `--tokenizer`, the CLI counts UTF-8 bytes including the JSON envelope. Keep the default 500 for titles and short sections. For `[id, null]`, request the outline and read the relevant section. The ID alone gives no supporting evidence.
+
 ## Evaluation
+
+[Benchmark guide and CSVs](bench/README.md) · [How to measure agent work](docs/Benchmarks.md) · [Earlier studies](bench/FOLLOWUP.md)
+
+The `bench/results/` CSV files named below are inside the [benchmark data ZIP](https://github.com/BAEM1N/okctx/releases/download/v0.4.0/okctx-benchmarks-20261230.zip).
+
+### Open the first page of a large wiki
+
+For a 1,486,752-document wiki, the first eight entries occupied 209 bytes in both builds. Reading one level through SQLite cut the warm median from **7,028 ms to 1.20 ms**. Process peak RSS fell from 1,454 to 12 MiB. Each build ran ten warm reads per size in two sessions. Index construction and initial validation are excluded. Folder layout matters.
+
+![Time and peak memory for the first eight entries across five wiki sizes](bench/results/tree.svg)
+
+Raw measurements (`bench/results/tree.csv`) · First response and p95 (`bench/results/tree-summary.csv`) · [Reproduction](bench/REPRODUCE.md)
+
+With 32 cached remote candidates, median retrieval fell from 49.79 to 37.59 ms while peak memory grew by about 7 MiB. For three BM25 results the median stayed near 28.5 ms. See the paired comparisons (`bench/results/postings-contrasts.csv`).
+
+### Local embeddings on a CPU
+
+With document vectors ready, a fresh Qwen process answered its first lookup in **1.03 s** at the median, down from **2.07 s**. Median peak RSS fell from **956 to 615 MiB**. With eight documents still to encode, the same change saved about one second on an eleven-second request. These separate samples each contain 24 pairs. All 240 regenerated vectors and all 48 JSON response pairs matched byte for byte.
+
+![Local CPU measurements for first searches and repeated Gemma and Qwen queries](bench/results/local.svg)
+
+The last two rows measure a separate change to the 128-slot query cache. They replay the same questions in a new process. The first Gemma pass was about 0.4% slower. Process timings (`bench/results/startup.csv`) · Cache measurements (`bench/results/reuse.csv`)
+
+At capacity, using all 128 slots avoided 26 repeat encodes across two Gemma runs. With 144 distinct queries, 72 of 288 repeats still needed inference. In separate tests with warm query and decision caches, reusing the graph and document vectors within a fixed stream cut median lookup from **11.47 to 7.32 ms**. All 3,680 response pairs matched. The first request remained around 37 ms and median peak RSS increased by 806 KiB. Cache pressure (`bench/results/overflow.csv`) · Stream timings (`bench/results/graph-summary.csv`)
+
+### When to read more
+
+- **Multiple sources.** On 1,080 MuSiQue questions, following up to two links from the leading two results increased complete evidence sets from 75 to 150. Questions with any supporting evidence fell from 962 to 935. Use this option for tasks that require several sources. Coverage and tokens (`bench/results/link-limits.csv`)
+- **Candidate budgets.** With cached Gemma vectors, 15 candidates delivered evidence for 383 of 460 KorQuAD questions, versus 381 with 32. On 213 Korean MIRACL questions the same change dropped coverage from 134 to 112. The default stays at 32. Six limits and paired changes (`bench/results/candidates.csv`)
+
+- **Optional decisions.** We generated 1,380 independent answers on 460 KorQuAD questions. Auto scored 318 exact matches, Jev 323, and Jev with a 2 KiB minimum 315. The five net wins over auto came from identical inputs. The minimum cut judge calls from 93 to 25. Neither timing nor exact match showed a clear gain. [Tokens, elapsed time and uncertainty](bench/README.md#what-happens-when-every-question-runs-end-to-end)
+
+### Does choosing a search method per question help?
+
+On 460 KorQuAD questions, fixed hybrid search returned the gold passage in the top three 400 times and produced 333 exact answers. With Jev choosing the method, those counts were 397 and 332. The router won two answers and lost three. Median lookup grew from 428 to 623 ms. Adaptive search used 598,829 generation tokens for 329 exact answers, versus 738,441 for fixed hybrid. Identical ordered inputs shared one answer. [All six conditions, costs and paired changes](bench/README.md#choosing-a-search-method)
+
+**When live decisions are already needed**, a separate paired test of `--overlap-routing` cut median lookup from 638 to 414 ms and p95 from 724 to 460 ms. The CLI encoded the current query while waiting for its route. Each arm scored 332 exact matches using previously verified answers. All 459 speculative vectors were used in this sample. Keyword-heavy traffic can waste CPU, so this remains opt-in. Timings (`bench/results/overlap.csv`) · [When to enable it](docs/Decision.md)
+
+### Reading depth and model cost
+
+Across **1,486,752 Korean MIRACL passages**, median BM25 time to return three bodies fell from 132.18 to **32.30 ms**. All 639 warm response pairs matched byte for byte. In a separate reading-depth test, opening the first body after three titles saved 43.5% of JSON tokens. Restricting reading to the first hit reduced the number of questions with relevant evidence from 83 to 65.
+
+![BM25 latency and tokens saved by opening just the first hit across five Korean MIRACL corpus sizes](bench/followup/scale.svg)
+
+In an earlier run we reused answers for matching inputs on the **same 460 KorQuAD questions** with omp and DeepSeek V4.1 Flash Eco, excluding earlier questions and their gold paragraphs. Local Gemma reranks eight candidates. Remote Gemma and Qwen rerank 32.
+
+| Method | Gold sent | Exact / 460 | Generation tokens | Lookup s | Generation s |
+|---|---:|---:|---:|---:|---:|
+| BM25 · 3 | 370 | 306 | 806,963 | 1.1 | 1,358.8 |
+| Local Gemma · auto | 383 | 325 | 589,579 | 184.3 | 1,484.1 |
+| Gemma · 3 | 400 | 331 | 834,598 | 3.6 | 1,745.5 |
+| Gemma · auto | 391 | 334 | 629,652 | 2.9 | 1,666.0 |
+| Gemma · cautious | 394 | 335 | 672,213 | 2.0 | 1,722.6 |
+| Gemma · gated v2 | 394 | 335 | 632,014 | 24.2 | 1,660.8 |
+| Qwen · 3 | 395 | 333 | 807,541 | 4.2 | 1,511.3 |
+| Qwen · auto | 362 | 312 | 556,082 | 2.6 | 1,437.2 |
+
+Gemma auto produced 28 more exact answers than BM25 using 22.0% fewer generation tokens. The exact-match difference was +6.09 pp (95% interval +2.61 to +9.57). Summed generation time rose from 1,359 to 1,666 seconds.
+
+With the same local score rule, 104 Jev judgments saved 10.9% of body tokens and 6.0% of generation tokens. Both policies produced 335 exact answers. Summed lookup time rose from 2.0 to 24.2 seconds. The exact-match difference was +0.00 pp (95% interval -0.65 to +0.65), resampling by article. Compared with auto, which uses a different score rule, gated Jev gained one exact answer and used 2,362 more generation tokens.
+
+Across all methods, 2,162 unique answers took about 49 min 49 s with up to three concurrent workers. The table sums individual request times. We timed retrieval and generation separately, precomputed remote vectors and reused identical answer inputs. Generation tokens include input, cache and output. Embedding and judge tokens are excluded. [All 16 methods, intervals, live lookups, startup and multi-source tests](bench/FOLLOWUP.md) · [Reading-depth measurements](bench/SCALE.md)
 
 ### Resuming Rust maintenance work
 
@@ -240,6 +323,10 @@ In a separate Windows run on 17,629 pages, optimizing SQLite reads reduced media
 
 Run `okctx agent hook` and append its two output lines to `AGENTS.md` or `CLAUDE.md`. The CLI leaves existing instructions untouched.
 
+For a project that already has Markdown documentation, run `okctx agent hook --markdown docs --if-present` from the project root. Choose a directory that contains relevant material. Try `okctx context --markdown docs project:` to see the IDs the agent can use. [Read existing Markdown](docs/Markdown.md) Leave existing instructions unchanged if the command prints nothing.
+
+Add `--map-bytes 500` to include sample folder and document IDs on the second line. The command reads no headings or bodies. Review the paths before sharing. For a small folder, `okctx context --markdown docs "release checks" --semantic-on-miss 32 --tree-on-miss` can retry an empty keyword search with local embeddings only when at most 32 documents are in scope.
+
 Search covers project and personal notes by default. Use `--scope project` to stay in the repository. BM25 handles Korean keywords. Use `okctx grep` for literal body text with the built-in Rust engine. Select [ripgrep](https://github.com/BurntSushi/ripgrep) with `--engine rg`.
 
 ## Installation
@@ -304,7 +391,7 @@ The default budget counts UTF-8 bytes of JSON. Supply a local `--tokenizer` for 
 | Capture notes and revise existing knowledge | [Authoring guide](https://baem1n.dev/okctx/authoring.html) |
 | Find commands, settings, and cache paths | [CLI reference](https://baem1n.dev/okctx/cli.html) |
 | Check links, duplicates, and missing results | [Troubleshooting](https://baem1n.dev/okctx/troubleshooting.html) |
-| Reproduce the benchmarks | [Related projects and benchmarks](RELATED.md) |
+| Compare results or run the benchmarks | [Measurements and reproduction](bench/README.md) · [Related projects](RELATED.md) |
 
 ## Contributing
 

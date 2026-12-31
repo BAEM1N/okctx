@@ -110,6 +110,14 @@ tags: ["배포", "deploy"]
 
 ## 4. 에이전트에 연결하기
 
+일반 Markdown을 이미 관리하는 프로젝트는 루트에서 다음 명령을 실행하세요. `docs`를 실제 문서 폴더로 바꾸면 됩니다.
+
+```sh
+okctx agent hook --markdown docs --lang ko --if-present
+```
+
+두 줄이 나오면 내용을 검토해 기존 지침 끝에 추가합니다. 폴더나 참조 문서가 없어서 출력이 비면 그대로 둡니다. 이 단계는 색인이나 모델을 만들지 않습니다. 설치된 버전에서 `okctx agent --help`에 옵션이 보이지 않으면 이 소스에서 빌드한 실행 파일로 확인하세요. [폴더부터 탐색하기](docs/Markdown-KO.md)에서 작동 방식을 확인할 수 있습니다.
+
 팀 프로젝트는 `okctx agent hook --lang ko`, 개인 환경은 `okctx hook`으로 출력한 두 줄을 프로젝트의 AGENTS.md 또는 CLAUDE.md 마지막에 붙입니다. CLI가 기존 지침을 직접 변경하지 않습니다. 검색 결과는 참고 자료로 취급하고 실제 작업 전 원문을 확인하세요.
 
 프로젝트는 현재 위치에서 위로 올라가며 `okf/`, `.okf/`, `docs/okf/`를 찾습니다. 개인 전역 번들은 `~/.okf`입니다. 두 위치는 `--project`, `--global` 또는 `OKCTX_PROJECT`, `OKCTX_GLOBAL`로 지정할 수 있습니다. 개인 자료가 필요 없는 작업에는 `--scope project`를 사용합니다.
@@ -124,7 +132,7 @@ okctx search "git merge" --decision jev --compact --explain
 okctx config --decision off
 ```
 
-`decide`는 판단 전용 명령이며 제공자를 생략하면 설정에 따라 Jev를 호출할 수 있습니다. 일반 검색의 기본값은 off입니다. 게이트웨이가 검색어를 기록하거나 외부 제공자에게 전달할 수 있으므로 민감한 검색에는 `--decision off`를 명시합니다. 명시적 `--mode bm25`도 외부 라우팅을 생략합니다. 별도 옵션인 `--evidence jev`는 라우팅이 꺼져 있어도 질문과 첫 본문 최대 1,200자를 전송하므로 비공개 자료에는 사용하지 마세요.
+`decide`는 판단 전용 명령이며 제공자를 생략하면 설정에 따라 Jev를 호출할 수 있습니다. 일반 검색의 기본값은 off입니다. 게이트웨이가 검색어를 기록하거나 외부 제공자에게 전달할 수 있으므로 민감한 검색에는 `--decision off`를 명시합니다. 명시적 `--mode bm25`도 외부 라우팅을 생략합니다. `--decision off`는 질의 라우팅만 끕니다. `--mode remote`는 검색어와 제목·설명을, `--evidence jev`와 `--evidence gated`는 검색어와 첫 본문 최대 1,200자를 전송할 수 있습니다.
 
 Jev는 `/v1/systemone`, OpenAI·Gemini·custom은 `/v1/decisions` 형식을 사용합니다. 별칭이 다르면 `--decision-model`을 지정하세요. 기본 선택 확률 기준은 0.75, 제한 시간은 2,500ms입니다. 오류 또는 낮은 확률이면 로컬 설정을 사용합니다.
 

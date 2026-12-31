@@ -4,6 +4,8 @@
 
 The [public QA evaluation](https://github.com/BAEM1N/okctx/blob/main/bench/QA.md) measures passage retrieval and generated answers separately. It covers two corpus sizes, 192 short answers and 120 multi-hop questions.
 
+A [follow-up study](https://github.com/BAEM1N/okctx/blob/main/bench/FOLLOWUP.md) checks 460 additional Korean questions, five wiki sizes and 960 multi-source questions. Use `--evidence cautious` and `--evidence gated` with the same model to measure what an external judge changes. Only enable the latter for approved excerpts.
+
 ## No matching metadata
 
 Stay within the approved scope. Confirm `okctx paths`, shorten the query, then try a literal from the body. This example searches the supplied release note. A grep result gives a file line number, not a section number.

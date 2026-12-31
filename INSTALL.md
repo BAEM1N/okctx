@@ -65,9 +65,17 @@ tags: ["deploy", "release"]
 Compare the health response with the expected status for the deployed version.
 ```
 
-Try `okctx search deploy --scope project --compact`. Use `okctx template "Release verification" "Check service health after deployment." --kind Playbook --tag deploy` to generate a new template on stdout. Review its author, dates, sources and version before saving. Only a nonempty string `type` is required by the reader. This is a retrieval tool, not a full OKF validator. It skips hidden entries, index.md and log.md. Heading selection supports ATX headings outside backtick and tilde fences.
+Try `okctx search deploy --scope project --compact`. Use `okctx template "Release verification" "Check service health after deployment." --kind Playbook --tag deploy` to generate a new template on stdout. Review its author, dates, sources and version before saving. Only a nonempty string `type` is required by the reader. The reader checks the fields needed for retrieval. Validate other OKF requirements separately. It skips hidden entries, index.md and log.md. Heading selection supports ATX headings outside backtick and tilde fences.
 
 ## For agents
+
+For a project that already contains ordinary Markdown, run the next command from the root. Replace `docs` with your documentation directory.
+
+```sh
+okctx agent hook --markdown docs --if-present
+```
+
+Review the two lines and append them to your existing instructions. If the directory or its reference files are absent, the command prints nothing and you can skip the step. This check needs no index or model. If `okctx agent --help` does not list the flags, check the binary built from this source. See [browsing a folder](docs/Markdown.md).
 
 For shared projects, use `okctx agent hook` for project-only instructions. For personal use, run `okctx hook` for two Korean lines to append to AGENTS.md or CLAUDE.md. An English equivalent follows.
 
@@ -83,7 +91,7 @@ Search only the project with `--scope project` when personal knowledge is out of
 - Run `okctx setup --yes --embedding gemma --threads 2 --decision off` for local semantic search. Other embedding choices are `off`, `qwen` and `both`. First-time downloads including tokenizers are about 346 MB, 625 MB or 971 MB respectively. The two-model option runs sequentially and averages cosine scores. See [model sources](THIRD_PARTY.md).
 - Use `--mode bm25`, `--mode semantic` or `--mode hybrid` for one search. `okctx config` prints settings. Explicit modes skip remote routing. `--explain` writes diagnostics to stderr.
 - Decision routing is opt-in. Supply `LITELLM_BASE_URL` and `LITELLM_API_KEY` through the process environment. Use a trusted HTTPS gateway. `okctx decide "git merge" --decision jev` sends that query for classification. **Calling decide without a configured provider defaults to Jev.** Search stays local by default.
-- Enable routing for one query with `okctx search "git merge" --decision jev` or persist it with `okctx config --decision jev`. The gateway receives the query and fixed classification questions, and may forward or log them. Routing excludes document text. Avoid private queries. For local-only searches use `--decision off` and omit `--evidence jev`. That independent opt-in sends the query and up to 1,200 characters of the leading passage.
+- Enable routing for one query with `okctx search "git merge" --decision jev` or persist it with `okctx config --decision jev`. The gateway receives the query and fixed classification questions, and may forward or log them. Routing excludes document text. Avoid private queries. `--decision off` disables query routing only. `--mode remote` may send the query, titles and descriptions. Either `--evidence jev` or `--evidence gated` can send the query and up to 1,200 characters of the first passage.
 - Jev uses `/v1/systemone`. The `openai`, `gemini` and `custom` adapters expect a LiteLLM-compatible `/v1/decisions` route. Set the registered alias using `--decision-model`. Low probability or gateway failure retains the local search mode. Defaults are a 0.75 threshold and 2500 ms timeout.
 
 ## Paths and cache

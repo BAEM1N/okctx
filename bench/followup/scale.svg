@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" role="img" aria-labelledby="title desc">
+<title id="title">Search time and reading cost by wiki size</title>
+<desc id="desc">Bars show the percentage saved from each baseline. Latency and reading depth were measured separately.</desc>
+<rect width="1000" height="470" fill="#0D1017" rx="14"/>
+<g font-family="IBM Plex Sans KR, Segoe UI, sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="28" y="42" font-size="25" font-weight="600" text-anchor="start" fill="#ECEFF5">Search time and reading cost by wiki size</text>
+<text x="972" y="41" font-size="16" font-weight="400" text-anchor="end" fill="#98A1B5">MIRACL · 213 Korean queries</text>
+<text x="28" y="94" font-size="17" font-weight="400" text-anchor="start" fill="#98A1B5">Passages</text>
+<text x="182" y="83" font-size="18" font-weight="600" text-anchor="start" fill="#ECEFF5">Median BM25 latency · ms</text>
+<text x="182" y="106" font-size="15" font-weight="400" text-anchor="start" fill="#98A1B5">Previous build → optimized build</text>
+<text x="622" y="83" font-size="18" font-weight="600" text-anchor="start" fill="#ECEFF5">Total JSON tokens</text>
+<text x="622" y="106" font-size="15" font-weight="400" text-anchor="start" fill="#98A1B5">Three bodies → titles and first body</text>
+<text x="28" y="158" font-size="20" font-weight="600" text-anchor="start" fill="#ECEFF5">1,000</text>
+<rect x="182" y="164" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="182" y="164" width="40.04" height="6" rx="3" fill="#9DB8FF"/>
+<text x="182" y="153" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">1.18  →  1.04</text>
+<text x="532" y="153" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−11.4%</text>
+<rect x="622" y="164" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="622" y="164" width="182.58" height="6" rx="3" fill="#9DB8FF"/>
+<text x="622" y="153" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">134,823  →  64,490</text>
+<text x="972" y="153" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−52.2%</text>
+<text x="28" y="218" font-size="20" font-weight="600" text-anchor="start" fill="#ECEFF5">10,000</text>
+<rect x="182" y="224" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="182" y="224" width="73.47" height="6" rx="3" fill="#9DB8FF"/>
+<text x="182" y="213" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">1.93  →  1.53</text>
+<text x="532" y="213" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−21.0%</text>
+<rect x="622" y="224" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="622" y="224" width="169.99" height="6" rx="3" fill="#9DB8FF"/>
+<text x="622" y="213" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">119,996  →  61,717</text>
+<text x="972" y="213" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−48.6%</text>
+<text x="28" y="278" font-size="20" font-weight="600" text-anchor="start" fill="#ECEFF5">100,000</text>
+<rect x="182" y="284" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="182" y="284" width="84.88" height="6" rx="3" fill="#9DB8FF"/>
+<text x="182" y="273" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">6.56  →  4.97</text>
+<text x="532" y="273" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−24.3%</text>
+<rect x="622" y="284" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="622" y="284" width="163.08" height="6" rx="3" fill="#9DB8FF"/>
+<text x="622" y="273" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">109,389  →  58,419</text>
+<text x="972" y="273" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−46.6%</text>
+<text x="28" y="338" font-size="20" font-weight="600" text-anchor="start" fill="#ECEFF5">500,000</text>
+<rect x="182" y="344" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="182" y="344" width="208.96" height="6" rx="3" fill="#9DB8FF"/>
+<text x="182" y="333" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">29.14  →  11.74</text>
+<text x="532" y="333" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−59.7%</text>
+<rect x="622" y="344" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="622" y="344" width="160.2" height="6" rx="3" fill="#9DB8FF"/>
+<text x="622" y="333" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">105,168  →  57,030</text>
+<text x="972" y="333" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−45.8%</text>
+<text x="28" y="398" font-size="20" font-weight="600" text-anchor="start" fill="#ECEFF5">1,486,752</text>
+<rect x="182" y="404" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="182" y="404" width="264.48" height="6" rx="3" fill="#9DB8FF"/>
+<text x="182" y="393" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">132.18  →  32.30</text>
+<text x="532" y="393" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−75.6%</text>
+<rect x="622" y="404" width="350" height="6" rx="3" fill="#2E3648"/>
+<rect x="622" y="404" width="152.28" height="6" rx="3" fill="#9DB8FF"/>
+<text x="622" y="393" font-size="20" font-weight="400" text-anchor="start" fill="#ECEFF5">91,978  →  51,960</text>
+<text x="972" y="393" font-size="18" font-weight="600" text-anchor="end" fill="#9DB8FF">−43.5%</text>
+<path d="M28 123H972 M28 427H972" stroke="#2E3648"/>
+<text x="28" y="455" font-size="15" font-weight="400" text-anchor="start" fill="#98A1B5">Bars show the percentage saved from each baseline. Latency and reading depth were measured separately.</text>
+</g></svg>

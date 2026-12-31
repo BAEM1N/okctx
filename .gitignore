@@ -28,6 +28,8 @@ settings.json
 credentials.json
 secrets.*
 # Generated benchmark data and local experiment output
-/bench/results/
-/bench/followup/
+/bench/results/*
+!/bench/results/*.svg
+/bench/followup/*
+!/bench/followup/*.svg
 /bench/scale/
