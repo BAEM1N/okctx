@@ -709,7 +709,7 @@ fn main() -> Result<()> {
             resource,
             source,
         } => {
-            let at = date.unwrap_or_else(|| chrono::Local::now().date_naive());
+            let at = date.unwrap_or_else(|| chrono::Utc::now().date_naive());
             let first = created.unwrap_or(at);
             ensure!(first <= at, "created must precede or equal date");
             let by = author.unwrap_or_else(|| format!("okctx/{}", env!("CARGO_PKG_VERSION")));

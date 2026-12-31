@@ -14,7 +14,7 @@ fn prefix_and_literal_fragments_skip_ranking_and_are_case_sensitive() {
         "ops/배포_%.md",
         "ops/배포A.md",
         "ops/release.md",
-        "ops/Release.md",
+        "ops/Other/Release.md",
         "ops/Sub/release.md",
         "ops2/배포.md",
         "ops/.secret.md",

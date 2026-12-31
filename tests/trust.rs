@@ -212,3 +212,29 @@ fn no_reconfirmation_when_tracked_files_change() {
     p.fails(&["verify", "project:r.md", "--by", "human:a"]);
     assert!(!p.get("okf/r.md").contains("verified"));
 }
+
+// A zone 24 hours ahead always has tomorrow's local date. Windows ignores TZ.
+#[test]
+fn new_documents_are_never_dated_in_the_future_east_of_utc() {
+    let p = Project::new("trust-zone");
+    p.put("README.md", "# API\n\nUse pinned releases.");
+    let run = |args: &[&str]| {
+        let o = p
+            .command()
+            .env("TZ", "EAST-24")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    run(&["init", "--write"]);
+    p.put(
+        "okf/new.md",
+        &run(&["template", "New page", "What it covers"]),
+    );
+    let docs = &p.json(&["audit", "--scope", "project"])["documents"];
+    for id in ["project:import-readme.md", "project:new.md"] {
+        assert_eq!(docs[id]["status"], "current", "{id} {}", docs[id]);
+    }
+}

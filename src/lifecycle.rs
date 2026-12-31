@@ -276,7 +276,8 @@ pub fn init(args: Init, local: &Path, cache: &Path) -> Result<()> {
             .map(str::trim)
             .find(|s| s.starts_with(char::is_alphanumeric))
             .unwrap_or(title);
-        let date = chrono::Local::now().date_naive().to_string();
+        // Date-only fields mean midnight UTC. A local date can be a future event.
+        let date = chrono::Utc::now().date_naive().to_string();
         let hash = digest(&raw);
         let meta = json!({"type":"Reference","title":title,"description":lead.chars().take(180).collect::<String>(),"tags":["import"],"generated":{"by":concat!("okctx/",env!("CARGO_PKG_VERSION")),"at":date},"x-okctx-created":date,"x-okctx-version":"1.0.0","x-okctx-inputs":{(key.clone()):hash}});
         let state = if path.try_exists()? {
