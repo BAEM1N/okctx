@@ -93,7 +93,7 @@ pub struct Request {
     /// Return description and tags with a search hit, or metadata for an ID
     #[arg(long, conflicts_with = "section")]
     summary: bool,
-    /// Quote one matching body line per ranked ID. --cite includes the revision. Follow next for more IDs.
+    /// Quote one matching body line per ranked ID, or the best passage with --mode body. --cite includes the revision. Follow next for more IDs.
     #[arg(long,conflicts_with_all=["section","summary","focus","evidence","full","inspect","handoffs","line"])]
     snippets: bool,
     /// Resolve a unique title and heading locally, or follow a confident single-document decision
@@ -105,8 +105,8 @@ pub struct Request {
     /// Read a numbered section of a scoped document
     #[arg(long)]
     section: Option<usize>,
-    /// Read one source line or an inclusive range (e.g. 18-22). Lines include the header in their numbering.
-    #[arg(long,value_name="N[-M]",conflicts_with_all=["section","summary","focus","inspect","full","handoffs","evidence","exact","mode","tree_on_miss","semantic_on_miss","grep_on_miss"])]
+    /// Read one source line, an inclusive range (18-22) or everything from a line (18-). Lines include the header in their numbering.
+    #[arg(long,value_name="N[-[M]]",conflicts_with_all=["section","summary","focus","inspect","full","handoffs","evidence","exact","mode","tree_on_miss","semantic_on_miss","grep_on_miss"])]
     line: Option<page::Lines>,
     /// Include a document revision on ID responses and exact source line spans on reads
     #[arg(long)]
@@ -722,6 +722,10 @@ fn one(
                 "body ranking does not combine with --rrf, --rerank or --focus"
             );
             let found = body::search(selected, q, limit.unwrap_or(5), r.refresh, r.explain)?;
+            if r.snippets && !found.is_empty() {
+                let passages = body::Passages::new(selected, q)?;
+                return snippets::show(&r, &found, &local, &global, Some(&passages));
+            }
             return emit_hits(&r, &found, &local, &global, cache, None);
         }
         if !r.refresh
@@ -1220,7 +1224,7 @@ fn emit_hits(
         return browse(&fallback, local, global, cache, r.under.as_deref());
     }
     if r.snippets {
-        return snippets::show(r, found, local, global);
+        return snippets::show(r, found, local, global, None);
     }
     if let Some(policy) = r.evidence {
         let expanded;

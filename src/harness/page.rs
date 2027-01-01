@@ -16,9 +16,15 @@ impl FromStr for Lines {
                 .ok()
                 .filter(|_| v.bytes().all(|c| c.is_ascii_digit()))
         };
-        match (parse(a), parse(b)) {
+        // "18-" reads on from line 18 until the budget or the page ends.
+        let last = if b.is_empty() {
+            Some(usize::MAX)
+        } else {
+            parse(b)
+        };
+        match (parse(a), last) {
             (Some(first), Some(last)) if first > 0 && last >= first => Ok(Self { first, last }),
-            _ => Err("expected a one-based source line or an inclusive range such as 18-22".into()),
+            _ => Err("expected a one-based source line or a range such as 18-22 or 18-".into()),
         }
     }
 }
@@ -41,6 +47,10 @@ impl Lines {
         let mut begin = 0;
         for row in rows.by_ref().take(self.first - first_line) {
             begin += row.len();
+        }
+        if self.last == usize::MAX {
+            ensure!(begin < body.len(), "source line out of range");
+            return Ok(begin..body.len());
         }
         let mut end = begin;
         for _ in self.first..=self.last {

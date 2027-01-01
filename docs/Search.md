@@ -22,6 +22,13 @@ okctx context "rotation interval for tenant keys" --scope project --mode body --
 
 The first use reads every document once and writes a [Tantivy](https://github.com/quickwit-oss/tantivy) index under `body-v1` in the cache folder. Later searches update only the files that changed. The index holds terms and document numbers, never the text itself, and no model or network access is involved. Titles count three times. The top 100 pages are then reread, and pages where neighbouring query words also sit within four words of each other move up. English words match their inflections, and Hangul uses the same overlapping pairs as BM25.
 
+Add `--snippets` to see why each page matched. Every row carries the best passage, up to 300 bytes, with its line. Read on from there instead of opening the whole page.
+
+```sh
+okctx context "who to call when vibration is high" --scope project --mode body --snippets --limit 10 --budget 8000
+okctx context project:ops/pumps.md --line 42- --budget 3000
+```
+
 To make it the default, run `okctx config --mode body`. It works with `--under`, `--snippets`, `--evidence`, `--markdown`, streams and `okctx mcp --mode body`. It does not combine with `--focus`, `--rrf`, `--rerank` or `--exact`. Delete the `body-v1` folder to reclaim the space.
 
 ## Body search engines

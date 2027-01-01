@@ -6,6 +6,7 @@ use std::io::Read;
 const FILE_BYTES: u64 = 1024 * 1024;
 const PAGE: usize = 3;
 const QUOTE: usize = 192;
+const PASSAGE: usize = 300;
 struct Needle {
     phrase: String,
     words: Vec<String>,
@@ -98,7 +99,13 @@ fn clip(line: &str, anchor: usize, max: usize) -> (usize, &str) {
     (line[..start].chars().count(), &line[start..end])
 }
 
-fn row(r: &Request, id: &str, raw: Option<&str>, needle: &Needle) -> Result<Value> {
+fn row(
+    r: &Request,
+    id: &str,
+    raw: Option<&str>,
+    needle: &Needle,
+    passages: Option<&body::Passages>,
+) -> Result<Value> {
     let mut out = json!([id, null, null, null]);
     if r.cite {
         out.as_array_mut().unwrap().push(Value::Null);
@@ -112,7 +119,14 @@ fn row(r: &Request, id: &str, raw: Option<&str>, needle: &Needle) -> Result<Valu
     if r.cite {
         out[4] = json!(lifecycle::digest(raw.as_bytes()));
     }
-    if let Some((n, line, anchor)) = needle.find(body) {
+    if let Some(passages) = passages {
+        if let Some(range) = passages.find(body, PASSAGE) {
+            let line = body[..range.start].rfind('\n').map_or(0, |i| i + 1);
+            out[1] = json!(page::at(body, range.start, page::first_line(raw, body)));
+            out[2] = json!(body[line..range.start].chars().count());
+            out[3] = json!(&body[range]);
+        }
+    } else if let Some((n, line, anchor)) = needle.find(body) {
         let (offset, text) = clip(line, anchor, QUOTE);
         out[1] = json!(page::first_line(raw, body) + n);
         out[2] = json!(offset);
@@ -128,21 +142,36 @@ pub(super) fn shrink(item: &mut Value, query: &str) -> bool {
         return false;
     };
     let max = s.len() * 2 / 3;
-    let Some((_, line, anchor)) = Needle::new(query).find(s).filter(|_| max >= 16) else {
+    let Some((n, line, anchor)) = Needle::new(query).find(s).filter(|_| max >= 16) else {
         item[3] = Value::Null;
         return true;
     };
     let (offset, text) = clip(line, anchor, max);
     let quoted = json!(text);
-    item[2] = json!(item[2].as_u64().unwrap_or(0) + offset as u64);
+    // A passage can span lines. Only its first one starts mid-line.
+    let before = item[2].as_u64().filter(|_| n == 0).unwrap_or(0);
+    item[1] = json!(item[1].as_u64().unwrap_or(0) + n as u64);
+    item[2] = json!(before + offset as u64);
     item[3] = quoted;
     true
 }
 
-pub(super) fn show(r: &Request, found: &[Hit], local: &Path, global: &Path) -> Result<Value> {
+pub(super) fn show(
+    r: &Request,
+    found: &[Hit],
+    local: &Path,
+    global: &Path,
+    passages: Option<&body::Passages>,
+) -> Result<Value> {
+    // Body ranking already opened these files, so a full page is cheap.
+    let page = if passages.is_some() {
+        found.len()
+    } else {
+        PAGE
+    };
     let needle = Needle::new(&r.query);
     let mut rows = Vec::new();
-    for hit in found.iter().skip(r.offset).take(PAGE) {
+    for hit in found.iter().skip(r.offset).take(page) {
         let path = document_as(local, global, &hit.id, r.format())?;
         let mut bytes = Vec::new();
         let file = fs::File::open(path)?;
@@ -154,7 +183,7 @@ pub(super) fn show(r: &Request, found: &[Hit], local: &Path, global: &Path) -> R
         } else {
             Some(std::str::from_utf8(&bytes)?)
         };
-        rows.push(row(r, &hit.id, raw, &needle)?);
+        rows.push(row(r, &hit.id, raw, &needle, passages)?);
         if r.tokenizer.is_none() && serde_json::to_vec(&rows)?.len() >= r.budget as usize {
             break;
         }

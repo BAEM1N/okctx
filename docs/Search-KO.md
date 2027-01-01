@@ -22,6 +22,13 @@ okctx context "테넌트 키 교체 주기" --scope project --mode body --eviden
 
 처음 쓸 때 모든 문서를 한 번 읽어 캐시 폴더의 `body-v1`에 [Tantivy](https://github.com/quickwit-oss/tantivy) 색인을 만든다. 다음부터는 바뀐 파일만 반영한다. 색인에는 단어와 문서 번호만 저장하고 본문은 넣지 않는다. 모델이나 네트워크도 쓰지 않는다. 제목은 세 번 나온 것으로 계산한다. 그다음 상위 100개 문서를 다시 읽어, 질문에서 가까이 있는 단어가 본문에서도 네 단어 안에 함께 나오는 문서를 위로 올린다. 영어는 어미가 달라도 찾고, 한글은 BM25와 같이 겹치는 두 음절 조각을 사용한다.
 
+`--snippets`를 붙이면 문서마다 가장 잘 맞는 구절을 300바이트까지 줄 번호와 함께 보여 준다. 문서를 통째로 열지 않고 그 줄부터 이어 읽을 수 있다.
+
+```sh
+okctx context "진동이 높으면 누구에게 연락하나" --scope project --mode body --snippets --limit 10 --budget 8000
+okctx context project:ops/pumps.md --line 42- --budget 3000
+```
+
 기본값으로 쓰려면 `okctx config --mode body`를 실행한다. `--under`, `--snippets`, `--evidence`, `--markdown`, 스트림, `okctx mcp --mode body`와 함께 쓸 수 있다. `--focus`, `--rrf`, `--rerank`, `--exact`와는 함께 쓸 수 없다. 공간을 비우려면 `body-v1` 폴더를 지운다.
 
 ## 본문 검색 엔진

@@ -145,6 +145,146 @@ impl Pairs {
     }
 }
 
+// Finds the part of a page that best answers the query. Rare words and
+// nearby query pairs count most, the same signals that ranked the page.
+pub(crate) struct Passages {
+    pairs: Pairs,
+    rarity: Vec<f32>,
+}
+impl Passages {
+    pub(crate) fn new(selection: postings::Selection<'_>, query: &str) -> Result<Self> {
+        let mut indexes = Vec::new();
+        for (_, root) in selection.bundles()? {
+            let (index, fields) = open(&location(&selection, &root))?;
+            indexes.push((index.reader()?.searcher(), fields.text));
+        }
+        Self::weigh(&query_words(query), |w| {
+            let (mut size, mut df) = (0, 0);
+            for (searcher, field) in &indexes {
+                size += searcher.num_docs();
+                df += searcher.doc_freq(&Term::from_field_text(*field, w))?;
+            }
+            Ok(rarity(size as f32, df as f32))
+        })
+    }
+    fn weigh(query: &[Vec<String>], mut idf: impl FnMut(&str) -> Result<f32>) -> Result<Self> {
+        let pairs = Pairs::new(query, &mut idf)?;
+        let mut rarity = vec![0.; pairs.terms.len()];
+        for (word, &n) in &pairs.terms {
+            rarity[n] = idf(word)?;
+        }
+        Ok(Self { pairs, rarity })
+    }
+
+    // Byte range of the best run of sentences that fits in max bytes.
+    pub(crate) fn find(&self, body: &str, max: usize) -> Option<std::ops::Range<usize>> {
+        let pieces = pieces(body, max / 2);
+        // Word position and query term of every match, grouped by piece.
+        let mut at = 0;
+        let hits: Vec<Vec<(usize, usize)>> = pieces
+            .iter()
+            .map(|p| {
+                let mut row = Vec::new();
+                for word in body[p.clone()]
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                {
+                    for w in words(word) {
+                        if let Some(&n) = self.pairs.terms.get(&w) {
+                            row.push((at, n));
+                        }
+                    }
+                    at += 1;
+                }
+                row
+            })
+            .collect();
+        let mut best = None::<std::ops::Range<usize>>;
+        let mut top = 0.;
+        for (i, first) in pieces.iter().enumerate() {
+            if hits[i].is_empty() {
+                continue;
+            }
+            let mut last = vec![None::<usize>; self.rarity.len()];
+            let mut met = vec![false; self.pairs.weights.len()];
+            let mut score = 0.;
+            let mut end = first.end;
+            for (piece, row) in pieces[i..].iter().zip(&hits[i..]) {
+                if piece.end - first.start > max {
+                    break;
+                }
+                end = piece.end;
+                for &(at, x) in row {
+                    if last[x].is_none() {
+                        score += self.rarity[x];
+                    }
+                    for &(y, pair) in &self.pairs.partners[x] {
+                        if !met[pair] && last[y].is_some_and(|p| at - p <= PAGE_REACH) {
+                            met[pair] = true;
+                            score += self.pairs.weights[pair] / 2.;
+                        }
+                    }
+                    last[x] = Some(at);
+                }
+            }
+            // On a tie inside the current passage, drop the weaker opening
+            // and show more of what follows the match.
+            let tighter = score == top && best.as_ref().is_some_and(|b| b.contains(&first.start));
+            if score > top || tighter {
+                top = score;
+                best = Some(first.start..end);
+            }
+        }
+        best
+    }
+}
+
+// Sentences and lines without surrounding space. A longer one is cut at
+// spaces, so every piece fits in max bytes.
+fn pieces(body: &str, max: usize) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut push = |start: usize, end: usize| {
+        let text = &body[start..end];
+        let mut start = start + text.len() - text.trim_start().len();
+        let end = start + text.trim().len();
+        while end - start > max {
+            let mut cut = start + max;
+            while !body.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            if let Some(space) = body[start..cut].rfind(char::is_whitespace) {
+                cut = start + space;
+            }
+            out.push(start..cut);
+            let rest = &body[cut..end];
+            start = cut + rest.len() - rest.trim_start().len();
+        }
+        if start < end {
+            out.push(start..end);
+        }
+    };
+    let mut start = 0;
+    let mut stop = false;
+    for (i, c) in body.char_indices() {
+        if c == '\n' || stop && c.is_whitespace() {
+            push(start, i);
+            start = i;
+        }
+        stop = matches!(c, '.' | '!' | '?' | '。');
+    }
+    push(start, body.len());
+    out
+}
+
+fn rarity(size: f32, df: f32) -> f32 {
+    (1. + (size - df + 0.5).max(0.) / (df + 0.5)).ln()
+}
+
+fn location(selection: &postings::Selection<'_>, root: &Path) -> std::path::PathBuf {
+    let name = blake3::hash(selection.format.key(root).as_ref()).to_hex();
+    selection.cache.join("body-v1").join(&name[..16])
+}
+
 #[derive(Clone)]
 struct Words;
 struct Stream {
@@ -363,8 +503,7 @@ pub(crate) fn search(
             [bundle],
             |r| r.get(0),
         )?;
-        let name = blake3::hash(selection.format.key(&root).as_ref()).to_hex();
-        let (index, fields) = open(&selection.cache.join("body-v1").join(&name[..16]))?;
+        let (index, fields) = open(&location(&selection, &root))?;
         sync(
             &index,
             &fields,
@@ -390,7 +529,7 @@ pub(crate) fn search(
         let size = searcher.num_docs() as f32;
         let pairs = Pairs::new(&sequence, |w| {
             let df = searcher.doc_freq(&Term::from_field_text(fields.text, w))? as f32;
-            Ok((1. + (size - df + 0.5).max(0.) / (df + 0.5)).ln())
+            Ok(rarity(size, df))
         })?;
         let near = !pairs.weights.is_empty() && pairs.total > 0.;
         let top = TopDocs::with_limit(if near { limit.max(POOL) } else { limit }).order_by_score();
@@ -483,6 +622,36 @@ mod tests {
         let found = query_words("What is the rotation interval?");
         assert_eq!(found.len(), 2);
         assert!(!query_words("what is this").is_empty());
+    }
+    #[test]
+    fn passages_are_short_exact_and_centered_on_the_answer() {
+        let find = |query: &str, body: &str, max| {
+            Passages::weigh(&query_words(query), |_| Ok(1.))
+                .unwrap()
+                .find(body, max)
+        };
+        let filler = "Other tenants wait. ".repeat(40);
+        let body = format!("# Keys\n\n{filler}\nTenant keys rotate every 90 days.\n\n{filler}");
+        let text = &body[find("how often do tenant keys rotate", &body, 120).unwrap()];
+        assert!(
+            text.starts_with("Tenant keys rotate every 90 days."),
+            "{text}"
+        );
+        assert!(text.len() <= 120);
+        assert!(find("absent", &body, 120).is_none());
+        // No spaces or sentence ends, multibyte text, and a tiny limit.
+        for body in [
+            "가".repeat(500) + "배포확인" + &"나".repeat(500),
+            "🙂 ".repeat(300) + "배포확인",
+        ] {
+            for max in [16, 33, 300] {
+                let range = find("배포확인", &body, max).unwrap();
+                assert!(range.len() <= max && !body[range].trim().is_empty());
+            }
+        }
+        for body in ["", "\n\n", " . ! ? "] {
+            assert!(find("keys", body, 300).is_none());
+        }
     }
     #[test]
     fn nearby_pairs_outscore_scattered_words() {

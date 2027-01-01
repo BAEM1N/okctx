@@ -101,6 +101,71 @@ fn a_matching_sentence_beats_scattered_mentions() {
 }
 
 #[test]
+fn snippets_quote_the_best_passage_and_reading_resumes_there() {
+    let p = Project::new("body-passages");
+    let gap = "Nothing useful here.\n".repeat(60);
+    for i in 0..6 {
+        p.put(
+            &format!("okf/{i}.md"),
+            &note(
+                &format!("Note {i}"),
+                &format!("{gap}On call: page the duty lead\nwhen vibration exceeds {i} mm.\n{gap}"),
+            ),
+        );
+    }
+    let query = "who to page when vibration exceeds the limit";
+    let base = [
+        "context",
+        query,
+        "--scope",
+        "project",
+        "--mode",
+        "body",
+        "--snippets",
+    ];
+    let out = p.json(&[&base[..], &["--limit", "6", "--budget", "4000", "--cite"]].concat());
+    assert_eq!(out["kind"], "snippets");
+    let rows = out["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    for row in rows {
+        let quote = row[3].as_str().unwrap();
+        assert!(
+            quote.len() <= 300 && quote.contains("vibration exceeds"),
+            "{row}"
+        );
+        let id = row[0].as_str().unwrap();
+        let (line, offset) = (format!("{}-", row[1]), row[2].to_string());
+        let args = [
+            "context", id, "--line", &line, "--offset", &offset, "--budget", "700",
+        ];
+        let page = p.json(&[&args[..], &["--if-revision", row[4].as_str().unwrap()]].concat());
+        assert!(page["text"].as_str().unwrap().starts_with(quote), "{page}");
+        // Following next reaches the end of the page.
+        let next = page["next"].to_string();
+        let rest = p.json(&[
+            "context", id, "--line", &line, "--offset", &next, "--budget", "9000",
+        ]);
+        assert!(
+            rest["next"].is_null() && rest["text"].as_str().unwrap().trim_end().ends_with("here.")
+        );
+    }
+    // A small budget shortens the quote but keeps its address exact.
+    let small = p.json(&[&base[..], &["--limit", "1", "--budget", "150"]].concat());
+    let row = &small["rows"][0];
+    if let Some(quote) = row[3].as_str() {
+        let (line, offset) = (format!("{}-", row[1]), row[2].to_string());
+        let id = row[0].as_str().unwrap();
+        let page = p.json(&["context", id, "--line", &line, "--offset", &offset]);
+        assert!(
+            page["text"].as_str().unwrap().starts_with(quote),
+            "{small} {page}"
+        );
+    }
+    p.fails(&["context", "project:0.md", "--line", "9999-"]);
+    p.fails(&["context", "project:0.md", "--line", "-4"]);
+}
+
+#[test]
 fn edits_and_deletions_update_only_what_changed() {
     let p = sample("body-update");
     assert_eq!(ids(&p, "rotation", &[]).len(), 1);
