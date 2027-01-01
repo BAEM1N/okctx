@@ -60,6 +60,8 @@ okctx context --markdown docs "release tag" --via grep --budget 500
 okctx context --markdown docs "release tag" --via search --grep-on-miss 32 --tree-on-miss
 ```
 
+Use these commands for exact text. To find a page from a question or a few words, add [`--mode body`](Search.md).
+
 The first command builds trigram filters for repeated searches. Use `--engine rust` for a one-off search or `--engine rg` to use an installed ripgrep. okctx verifies live body matches and returns the first matching line per file. The second command returns body matches within a byte budget.
 
 The last command scans bodies with Rust only after a metadata miss in a folder of at most 32 documents. Add `--under project:ops/` to count only its descendants. The number limits the eligible folder size. A folder with 33 documents skips the scan entirely. Enable the options you need. With all three enabled, okctx tries BM25, `--grep-on-miss`, `--semantic-on-miss` and finally `--tree-on-miss`. It stops at the first nonempty result.
@@ -90,6 +92,39 @@ The second line can end with a JSON array such as `["project:guides/","project:r
 - Empty files, agent instruction files, hidden entries and symlinks below the root are skipped. Names must fit 96 UTF-8 bytes. Only letters, numbers, underscores, periods and hyphens qualify. Leading periods, leading hyphens and consecutive periods are excluded.
 - The command checks the directory structure without reading titles or bodies, opening SQLite or loading a model. Looking for a reference in each subdirectory can take time on large trees.
 - File and directory names become visible to agents reading the hook. Review them as data, never as permissions or commands. Regenerate after a rename. Omit `--map-bytes` if names are sensitive.
+
+## PDF, Word and HWP files
+
+okctx reads `.md` files only. Convert other formats first and search the output folder. [kordoc](https://github.com/chrisryugj/kordoc) handles HWP, HWPX, PDF and Word. [mdpack](https://pypi.org/project/mdpack/) converts a folder of Office files and PDFs and can watch it for changes.
+
+This script converts new and changed files with kordoc, which needs Node.js. On Windows run it in Git Bash. Use an output folder that holds nothing else, because the last step deletes output whose source is gone.
+
+```sh
+#!/bin/sh
+# sync.sh SOURCE OUTPUT
+src=${1%/}; out=${2%/}; mkdir -p "$out"
+find "$src" -type f \( -name '*.hwp' -o -name '*.hwpx' -o -name '*.pdf' -o -name '*.docx' \) |
+while IFS= read -r f; do
+  o="$out/${f#"$src"/}.md"
+  [ "$o" -nt "$f" ] && continue
+  mkdir -p "$(dirname "$o")"
+  ${KORDOC:-npx -y kordoc} "$f" -o "$o.part" --silent </dev/null && mv "$o.part" "$o" || echo "failed: $f" >&2
+done
+# Remove output whose source file no longer exists.
+find "$out" -type f \( -name '*.hwp.md' -o -name '*.hwpx.md' -o -name '*.pdf.md' -o -name '*.docx.md' \) |
+while IFS= read -r o; do
+  f="$src/${o#"$out"/}"; [ -e "${f%.md}" ] || rm "$o"
+done
+```
+
+```sh
+sh sync.sh manuals manuals-md
+okctx context --markdown manuals-md "who to call when vibration is high" --mode body --refresh
+```
+
+- `rules/safety.pdf` becomes `rules/safety.pdf.md`, so the result ID names the original file.
+- Headings found by the converter become sections. A PDF often keeps only its largest heading, and the rest of the page is then one section.
+- Check numbers and tables against the original before you rely on them.
 
 ## Know what is searchable
 

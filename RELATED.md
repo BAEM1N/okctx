@@ -12,15 +12,84 @@ These projects approach different parts of local knowledge retrieval. The table 
 | [okfcli/okf](https://github.com/okfcli/okf) | A Go toolkit for validation, linting and graph inspection. Its schema command lets agents discover the CLI contract. | 번들 검증과 그래프 점검에 적합합니다. 명령과 출력 형식을 기계가 읽을 수 있도록 제공하는 방식이 참고할 만합니다. |
 | [okf-rs](https://github.com/jyjeanne/okf-rs) | A Rust tool that analyzes code and generates an OKF knowledge base with symbol relationships. | 소스 코드의 심볼과 관계를 추출해 OKF 문서로 만드는 과정에 초점을 둡니다. |
 | [QMD](https://github.com/tobi/qmd) | A local Markdown search engine with full-text BM25, vector retrieval, query expansion and reranking. | 일반 Markdown 본문까지 검색하고 여러 검색 결과를 합쳐 다시 정렬합니다. |
+| [ck](https://github.com/BeaconBay/ck) | A grep-style Rust CLI with BM25, semantic and hybrid search over code and documents. | grep처럼 쓰는 Rust CLI로 키워드·의미·혼합 검색을 제공합니다. |
+| [semtools](https://github.com/run-llama/semtools) | Semantic search with small static embeddings, plus document parsing. | 작은 정적 임베딩으로 의미 검색을 하고 문서 변환 명령도 제공합니다. |
 | [mentu-navigator](https://github.com/mentu-ai/mentu-navigator) | A repository navigator that identifies relevant ranges to read and documents its retrieval evaluation. | 에이전트가 읽을 파일 범위를 좁히고 검색 성능을 평가하는 접근을 보여 줍니다. |
 
 ## Where okctx fits
 
-Use okctx when the knowledge already lives in Markdown with typed frontmatter and the caller needs a small, inspectable response. The same scoped ID works for search, outline and section reads. BM25 ranks metadata. Literal body matches use grep. Embeddings are optional and use only the title and description.
+Use okctx when the knowledge already lives in Markdown with typed frontmatter and the caller needs a small, inspectable response. The same scoped ID works for search, outline and section reads. BM25 ranks metadata by default, `--mode body` ranks complete documents, and grep finds literal text. Embeddings are optional and use only the title and description.
 
-okctx는 문서에 이미 type이 있는 프로젝트에서 필요한 절을 찾아 읽는 데 초점을 둡니다. 검색 결과의 ID를 목차 조회와 원문 읽기에 그대로 씁니다. BM25는 메타데이터를 검색하고, 본문에서 정확한 문구를 찾을 때는 grep을 사용합니다. 선택 기능인 임베딩은 제목과 설명만 사용합니다.
+okctx는 문서에 이미 type이 있는 프로젝트에서 필요한 절을 찾아 읽는 데 초점을 둡니다. 검색 결과의 ID를 목차 조회와 원문 읽기에 그대로 씁니다. 기본 BM25는 메타데이터를, `--mode body`는 문서 전체를 검색합니다. 본문에서 정확한 문구를 찾을 때는 grep을 사용합니다. 선택 기능인 임베딩은 제목과 설명만 사용합니다.
 
 For the data format, see the [Open Knowledge Format specification](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md). The projects listed here are independent. No cross-tool interoperability test is implied.
+
+## EnterpriseRAG-Bench, 512k documents · 51만 문서 비교
+
+[Per-question results](bench/enterprise.csv) · [Recompute the tables](bench/enterprise_report.py) · [Dataset](https://github.com/onyx-dot-app/EnterpriseRAG-Bench)
+
+Questions come from EnterpriseRAG-Bench (MIT), a synthetic company wiki with 511,958 unique documents. We tuned `--mode body` on 250 questions and ran the other 250 once, after the ranking was fixed. Answers and grades use the same model, `deepseek-v4.1-flash`, with the benchmark's grading prompt. We skipped its step that corrects the reference documents, so these scores are not comparable with its leaderboard.
+
+EnterpriseRAG-Bench(MIT)는 가상 회사의 문서 511,958건으로 만든 평가 자료입니다. 250문항으로 `--mode body`를 조정하고, 순위 방식을 확정한 뒤 나머지 250문항을 한 번 실행했습니다. 답변과 채점에는 같은 모델 `deepseek-v4.1-flash`와 공식 채점 프롬프트를 썼습니다. 정답 문서를 보정하는 단계는 생략했으므로 공식 순위표와 직접 비교할 수 없습니다.
+
+### Agents that search for themselves · 에이전트가 직접 검색할 때
+
+The same agent gets one search tool and a page reader, for up to 25 turns. All rows answer the same 50 test questions.
+
+같은 에이전트에 검색 도구 하나와 문서 읽기 도구를 주고 최대 25번까지 호출하게 했습니다. 모든 행은 같은 시험용 50문항의 결과입니다.
+
+| Search tool | Correct | Mean tokens | Median tokens |
+| --- | ---: | ---: | ---: |
+| okctx `--mode body` | 90% | 169,341 | 69,793 |
+| QMD 2 keyword search | 86% | 171,138 | 40,591 |
+| grep | 80% | 466,697 | 173,367 |
+
+okctx used 63.7% fewer tokens than grep (95% interval 43.6 to 77.7). Its accuracy was 10.0 points higher, but the interval of −2.0 to 22.0 includes zero. okctx and QMD are tied on both measures. On all 250 test questions the okctx agent answered 85.6% correctly with 206,091 tokens on average. We ran grep and QMD on the 50 questions only.
+
+okctx는 grep보다 토큰을 63.7% 적게 썼습니다(95% 구간 43.6~77.7). 정답률은 10.0%p 높지만 구간이 −2.0~22.0이라 차이가 있다고 단정할 수 없습니다. okctx와 QMD는 두 지표 모두 우열을 가릴 수 없습니다. 시험용 250문항 전체에서 okctx 에이전트의 정답률은 85.6%, 평균 토큰은 206,091개였습니다. grep과 QMD는 50문항만 실행했습니다.
+
+### Answering from the top three · 상위 3건만 읽고 답할 때
+
+| Retrieval, 250 questions | Correct | Mean tokens |
+| --- | ---: | ---: |
+| okctx `--mode body` | 64.0% | 6,796 |
+| okctx body search before proximity ranking | 57.6% | 6,476 |
+| SQLite FTS5 over full text | 56.0% | 6,250 |
+
+Proximity ranking adds 6.4 points (95% interval 2.8 to 10.4) and costs 4.9% more tokens. Against FTS5 the gain is 8.0 points (3.6 to 12.8) for 8.7% more tokens. One search costs far less than an agent and misses many more answers.
+
+단어 간 거리를 반영한 순위는 정답률을 6.4%p 높이고(95% 구간 2.8~10.4) 토큰을 4.9% 더 씁니다. FTS5와 비교하면 8.0%p 높고(3.6~12.8) 토큰은 8.7% 많습니다. 한 번만 검색하면 에이전트보다 훨씬 저렴하지만 놓치는 답도 많습니다.
+
+Share of reference documents found, 238 test questions that have them · 정답 문서가 있는 시험용 238문항의 검색률
+
+| okctx mode | Top 1 | Top 3 | Top 10 |
+| --- | ---: | ---: | ---: |
+| Default BM25, metadata | 31.2% | 39.9% | 49.7% |
+| `--mode body` | 50.8% | 64.3% | 77.8% |
+
+### Whole questions as the query · 질문을 그대로 넣을 때
+
+A smaller set lets every tool finish indexing: 3,000 documents, including every reference document for 100 test questions. Each tool receives the full question and runs once per query on a CPU-only container with three cores. Times cover one CLI process.
+
+모든 도구가 색인을 마칠 수 있도록 시험용 100문항의 정답 문서를 모두 포함한 3,000건으로 비교했습니다. 질문을 그대로 넣고 CPU 3코어 컨테이너에서 질문마다 한 번 실행했습니다. 시간은 CLI 프로세스 하나의 전체 시간입니다.
+
+| Tool | Top 3 | Top 10 | Median time | Indexing |
+| --- | ---: | ---: | ---: | ---: |
+| ck 0.8.1 `--lex` | 89.6% | 97.3% | 253 ms | 14 s |
+| okctx `--mode body` | 86.0% | 95.3% | 50 ms | 4 s |
+| okctx default BM25 | 69.3% | 82.0% | 15 ms | same index |
+| ck `--hybrid`, bge-small | 68.2% | 76.5% | 2,080 ms | 54 min |
+| ck `--sem`, bge-small | 66.2% | 76.4% | 1,367 ms | same index |
+| semtools 3.0.1 | 48.5% | 62.2% | 5,091 ms | 30 s |
+| QMD 2 `search` | 2.0% | 2.0% | 257 ms | 9 s |
+
+- QMD's keyword search requires every term, so 98 of 100 full questions returned nothing. Give it short queries, as the agent above did. We did not test its vector search or reranking.
+- ck keyword search and okctx are close here. With 100 questions this gap does not show that either one is better.
+- On all 511,958 documents okctx built the body index in 146 seconds. ck had not finished its keyword index after two hours. QMD finished, but several runs were killed at the container's 5 GB memory limit and had to resume.
+
+- QMD 키워드 검색은 모든 단어가 들어 있는 문서만 찾으므로 질문 100개 중 98개에서 결과가 없었습니다. 위의 에이전트처럼 짧은 검색어를 넣어야 합니다. QMD의 벡터 검색과 재정렬은 시험하지 않았습니다.
+- 이 조건에서 ck 키워드 검색과 okctx는 비슷합니다. 100문항의 차이만으로 어느 쪽이 낫다고 할 수 없습니다.
+- 전체 511,958건에서 okctx는 본문 색인을 146초에 만들었습니다. ck는 키워드 색인을 두 시간 안에 마치지 못했습니다. QMD는 색인을 마쳤지만 컨테이너의 메모리 한도 5GB에서 여러 번 종료되어 이어서 실행했습니다.
 
 ## Wiki scale benchmark · 위키 크기별 비교
 

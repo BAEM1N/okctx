@@ -60,6 +60,8 @@ okctx context --markdown docs "release tag" --via grep --budget 500
 okctx context --markdown docs "release tag" --via search --grep-on-miss 32 --tree-on-miss
 ```
 
+위 명령은 정확한 문구를 찾을 때 씁니다. 질문이나 단어 몇 개로 문서를 찾으려면 [`--mode body`](Search-KO.md)를 붙이세요.
+
 첫 명령은 반복 검색용 Trigram 필터를 만듭니다. 한 번만 검색할 때는 `--engine rust`를 쓰세요. `--engine rg`는 설치된 ripgrep을 사용합니다. 원문 본문에서 일치하는지 확인한 뒤 각 문서에서 처음으로 일치한 줄을 반환합니다. 두 번째 명령은 본문 검색 결과를 예산 안에서 받습니다.
 
 마지막 명령은 제목·절 검색에 실패한 경우에만 지정한 폴더에 문서가 32개 이하인지 확인하고 내장 Rust 검색으로 본문을 읽습니다. `--under project:ops/`를 추가하면 해당 폴더의 문서 수를 셉니다. 숫자는 반환 건수나 읽을 파일의 첫 32개가 아니라, 검색을 허용할 폴더 크기입니다. 세 옵션을 모두 켜면 BM25, `--grep-on-miss`, `--semantic-on-miss`, `--tree-on-miss` 순서로 시도하며 결과가 있는 단계에서 멈춥니다. 각 옵션은 독립적으로 선택할 수 있습니다.
@@ -90,6 +92,39 @@ okctx agent hook --markdown docs --lang ko --if-present --map-bytes 500
 - 비어 있는 파일, 에이전트 지침 파일, 하위 심볼릭 링크와 숨겨진 항목을 제외합니다. 표시할 이름은 UTF-8 96바이트 이하이며 문자, 숫자, 밑줄, 마침표, 하이픈만 허용합니다. 마침표나 하이픈으로 시작하거나 연속 마침표가 있는 이름은 제외합니다.
 - 본문과 제목을 읽지 않고 SQLite와 모델도 열지 않습니다. 대규모 위키에서는 폴더에 실제 문서가 있는지 확인하는 비용이 발생합니다.
 - 파일명과 폴더명도 지침을 읽는 에이전트에 보입니다. 검토한 자료만 사용하고, 권한이나 실행 명령으로 해석하지 마세요. 문서 구조가 바뀌면 다시 생성합니다. 이름을 공유할 수 없다면 `--map-bytes`를 빼세요.
+
+## PDF·Word·한글 문서 찾기
+
+okctx는 `.md` 파일만 읽는다. 다른 형식은 먼저 변환하고 결과 폴더를 검색한다. [kordoc](https://github.com/chrisryugj/kordoc)은 HWP·HWPX·PDF·Word를 변환한다. [mdpack](https://pypi.org/project/mdpack/)은 Office 문서와 PDF 폴더를 변환하고, 바뀌는 파일을 계속 반영할 수 있다.
+
+아래 스크립트는 kordoc으로 새 파일과 바뀐 파일만 변환한다. Node.js가 필요하고, Windows에서는 Git Bash로 실행한다. 마지막 단계에서 원본이 없어진 결과를 지우므로 결과 폴더는 다른 파일이 없는 곳으로 정한다.
+
+```sh
+#!/bin/sh
+# sync.sh SOURCE OUTPUT
+src=${1%/}; out=${2%/}; mkdir -p "$out"
+find "$src" -type f \( -name '*.hwp' -o -name '*.hwpx' -o -name '*.pdf' -o -name '*.docx' \) |
+while IFS= read -r f; do
+  o="$out/${f#"$src"/}.md"
+  [ "$o" -nt "$f" ] && continue
+  mkdir -p "$(dirname "$o")"
+  ${KORDOC:-npx -y kordoc} "$f" -o "$o.part" --silent </dev/null && mv "$o.part" "$o" || echo "failed: $f" >&2
+done
+# 원본이 없어진 결과를 지운다.
+find "$out" -type f \( -name '*.hwp.md' -o -name '*.hwpx.md' -o -name '*.pdf.md' -o -name '*.docx.md' \) |
+while IFS= read -r o; do
+  f="$src/${o#"$out"/}"; [ -e "${f%.md}" ] || rm "$o"
+done
+```
+
+```sh
+sh sync.sh manuals manuals-md
+okctx context --markdown manuals-md "진동이 높으면 누구에게 알리나" --mode body --refresh
+```
+
+- `rules/safety.pdf`는 `rules/safety.pdf.md`가 된다. 검색 결과의 ID에서 원본 파일을 바로 알 수 있다.
+- 변환기가 찾은 제목이 절이 된다. PDF는 가장 큰 제목만 남는 경우가 많고, 이때 나머지 본문은 한 절로 묶인다.
+- 숫자와 표는 원본과 대조한 뒤 사용한다.
 
 ## 색인 범위 확인하기
 
