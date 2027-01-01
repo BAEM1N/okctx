@@ -38,7 +38,11 @@ pub(super) fn first_line(raw: &str, body: &str) -> usize {
 impl Lines {
     // Convert source lines to one byte range of the live *body*. The caller
     // can report the containing heading, but no header can be read this way.
-    pub(super) fn range(self, body: &str, first_line: usize) -> Result<std::ops::Range<usize>> {
+    pub(super) fn range(mut self, body: &str, first_line: usize) -> Result<std::ops::Range<usize>> {
+        // "1-" means from the top. Start after the header, which stays private.
+        if self.last == usize::MAX {
+            self.first = self.first.max(first_line);
+        }
         ensure!(
             self.first >= first_line,
             "requested line is outside the Markdown body"

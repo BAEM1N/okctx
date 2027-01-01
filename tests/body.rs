@@ -161,6 +161,11 @@ fn snippets_quote_the_best_passage_and_reading_resumes_there() {
             "{small} {page}"
         );
     }
+    // Reading from the top skips the header instead of failing.
+    let top = p.json(&["context", "project:0.md", "--line", "1-", "--cite"]);
+    assert_eq!(top["lines"][0], 6);
+    assert!(!top.to_string().contains("description"));
+    p.fails(&["context", "project:0.md", "--line", "1"]);
     p.fails(&["context", "project:0.md", "--line", "9999-"]);
     p.fails(&["context", "project:0.md", "--line", "-4"]);
 }

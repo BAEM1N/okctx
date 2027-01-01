@@ -29,7 +29,7 @@ okctx context project:release.md --cite
 okctx context project:release.md --line 8-10 --if-revision REVISION
 ```
 
-Use the ID, line and revision you actually receive. A snippet row is `[id,line,offset,quote]`, with the full file digest appended when `--cite` is set. The quote is a contiguous substring of one body line. The line is one-based in the original file, including any YAML header. The offset counts Unicode characters from the start of that line. Use `--line LINE --offset OFFSET` to read the same text, or select surrounding lines without the character offset. `--line 42-` reads from line 42 until the budget is used. Reading the header is not supported.
+Use the ID, line and revision you actually receive. A snippet row is `[id,line,offset,quote]`, with the full file digest appended when `--cite` is set. The quote is a contiguous substring of one body line. The line is one-based in the original file, including any YAML header. The offset counts Unicode characters from the start of that line. Use `--line LINE --offset OFFSET` to read the same text, or select surrounding lines without the character offset. `--line 42-` reads from line 42 until the budget is used, and `--line 1-` starts at the first body line. Reading the header is not supported.
 
 With `--mode body`, each row quotes the best passage instead, up to 300 bytes and possibly several lines. The address is that of its first character, and one page can hold every candidate. The rest of this section describes the other modes.
 
