@@ -53,6 +53,8 @@ claude mcp add --transport stdio --scope local okctx -- okctx mcp --markdown "/a
 
 OKF 번들은 `okctx mcp --project "/absolute/path/to/okf"`로 지정합니다. 개인 문서를 포함하려면 `--scope global` 또는 `--scope both`를 명시해야 합니다. `--markdown`과는 함께 쓸 수 없습니다. 시작할 때 필요한 최소 폴더만 열어 두세요. `--watch`를 붙이면 서버가 열려 있는 동안 바뀐 파일을 다음 요청에 반영합니다. 도구가 반환한 파일 이름이나 인용문은 클라이언트를 통해 모델에 전달될 수 있습니다.
 
+본문을 검색하려면 `okctx mcp --markdown docs --mode body --limit 12 --budget 9000 --no-repeat`으로 시작합니다. 이때 검색 결과에는 구절이 함께 나오며, 필요 없으면 요청에 `"snippets":false`를 넣습니다. `also`에는 다른 표현을 네 개까지 넣을 수 있습니다.
+
 ## 필요한 만큼 읽기
 
 아래 각 줄은 `okctx_context`에 전달할 **인자** 예시입니다. 이전 결과를 보고 다음 요청을 고르세요. 전송 형식은 클라이언트가 처리합니다. `okctx context - --stream --markdown docs --under project:ops/`에서도 같은 객체를 쓸 수 있습니다.

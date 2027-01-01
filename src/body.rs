@@ -68,9 +68,50 @@ fn query_words(query: &str) -> Vec<Vec<String>> {
     }
 }
 
+// Runs of letters and digits, as split(!is_alphanumeric) gives them. Bytes
+// decide for ASCII, which is much faster on long pages.
+fn runs(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    // The width of the character at a position, and whether it joins a word.
+    let step = move |at: usize| {
+        let b = bytes[at];
+        if b.is_ascii() {
+            (1, b.is_ascii_alphanumeric())
+        } else {
+            let c = text[at..].chars().next().unwrap();
+            (c.len_utf8(), c.is_alphanumeric())
+        }
+    };
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            let (width, inside) = step(at);
+            if inside {
+                break;
+            }
+            at += width;
+        }
+        let start = at;
+        while at < bytes.len() {
+            let (width, inside) = step(at);
+            if !inside {
+                break;
+            }
+            at += width;
+        }
+        (start < at).then(|| &text[start..at])
+    })
+}
+
+// Query terms in each spelling met so far. Pages share most of their words,
+// so a run over many pages stems a spelling only once.
+type Known = HashMap<String, Vec<usize>>;
+
 // Pairs of nearby query words, weighted by how rare both words are.
 struct Pairs {
     terms: HashMap<String, usize>,
+    // First two bytes of the ASCII terms. See may_match.
+    starts: Vec<bool>,
     partners: Vec<Vec<(usize, usize)>>,
     weights: Vec<f32>,
     total: f32,
@@ -101,29 +142,57 @@ impl Pairs {
             }
         }
         let total = weights.iter().sum();
+        let mut starts = vec![false; 128 * 128];
+        for term in terms.keys().filter(|w| w.is_ascii()) {
+            let row = term.as_bytes()[0] as usize * 128;
+            match term.as_bytes().get(1) {
+                Some(&b) => starts[row + b as usize] = true,
+                None => starts[row..row + 128].fill(true),
+            }
+        }
         Ok(Self {
             terms,
+            starts,
             partners,
             weights,
             total,
         })
     }
+    // Most words on a page cannot match, and their first two letters show it.
+    // Lowercasing and stemming keep those letters in an ASCII word, except
+    // that the stemmer turns dying, lying and tying into die, lie and tie.
+    fn may_match(&self, word: &str) -> bool {
+        let bytes = word.as_bytes();
+        match (bytes[0], bytes.get(1)) {
+            (a, Some(&b)) if a < 128 && b < 128 => {
+                let row = a.to_ascii_lowercase() as usize * 128;
+                let b = b.to_ascii_lowercase();
+                self.starts[row + b as usize]
+                    || b == b'y' && self.starts[row + b'i' as usize]
+                    || !word.is_ascii()
+            }
+            _ => true,
+        }
+    }
+    fn terms_in<'a>(&self, word: &str, known: &'a mut Known) -> &'a [usize] {
+        if !self.may_match(word) {
+            return &[];
+        }
+        if !known.contains_key(word) {
+            let hits = words(word)
+                .iter()
+                .filter_map(|w| self.terms.get(w).copied())
+                .collect();
+            known.insert(word.to_owned(), hits);
+        }
+        &known[word]
+    }
     // The share of pair weight found within PAGE_REACH words, from 0 to 1.
-    fn score(&self, text: &str) -> f32 {
+    fn score(&self, text: &str, known: &mut Known) -> f32 {
         let mut last = vec![None::<usize>; self.terms.len()];
         let mut met = vec![false; self.weights.len()];
-        let split = text
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty());
-        // Pages repeat most of their words, so stem each spelling once.
-        let mut known: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (at, word) in split.enumerate() {
-            let hits = known.entry(word).or_insert_with(|| {
-                words(word)
-                    .iter()
-                    .filter_map(|w| self.terms.get(w).copied())
-                    .collect()
-            });
+        for (at, word) in runs(text).enumerate() {
+            let hits = self.terms_in(word, known);
             for &x in hits.iter() {
                 for &(y, pair) in &self.partners[x] {
                     if last[y].is_some_and(|p| at - p <= PAGE_REACH) {
@@ -179,21 +248,20 @@ impl Passages {
     // Byte range of the best run of sentences that fits in max bytes.
     pub(crate) fn find(&self, body: &str, max: usize) -> Option<std::ops::Range<usize>> {
         let pieces = pieces(body, max / 2);
+        let mut known = Known::new();
         // Word position and query term of every match, grouped by piece.
         let mut at = 0;
         let hits: Vec<Vec<(usize, usize)>> = pieces
             .iter()
             .map(|p| {
                 let mut row = Vec::new();
-                for word in body[p.clone()]
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|w| !w.is_empty())
-                {
-                    for w in words(word) {
-                        if let Some(&n) = self.pairs.terms.get(&w) {
-                            row.push((at, n));
-                        }
-                    }
+                for word in runs(&body[p.clone()]) {
+                    row.extend(
+                        self.pairs
+                            .terms_in(word, &mut known)
+                            .iter()
+                            .map(|&n| (at, n)),
+                    );
                     at += 1;
                 }
                 row
@@ -577,17 +645,19 @@ pub(crate) fn search(
             ));
         }
         if near {
-            found[first..].par_iter_mut().for_each(|(_, close, hit)| {
-                let key = hit.id.split_once(':').unwrap().1;
-                let raw = document_in(&root, key, selection.format)
-                    .and_then(|p| Ok(fs::read_to_string(p)?));
-                // An unreadable page keeps its term score only.
-                if let Ok(raw) = raw
-                    && let Ok(Some((meta, body))) = selection.format.parse(&raw, key)
-                {
-                    *close = pairs.score(&format!("{}\n{body}", meta.title));
-                }
-            });
+            found[first..]
+                .par_iter_mut()
+                .for_each_init(Known::new, |known, (_, close, hit)| {
+                    let key = hit.id.split_once(':').unwrap().1;
+                    let raw = document_in(&root, key, selection.format)
+                        .and_then(|p| Ok(fs::read_to_string(p)?));
+                    // An unreadable page keeps its term score only. The catalog
+                    // already holds the title, so the YAML is not parsed again.
+                    if let Ok(raw) = raw {
+                        let text = format!("{}\n{}", hit.meta.title, markdown::body(&raw));
+                        *close = pairs.score(&text, known);
+                    }
+                });
         }
     }
     let best = found.iter().map(|x| x.0).fold(f32::MIN_POSITIVE, f32::max);
@@ -606,9 +676,76 @@ pub(crate) fn search(
     Ok(found.into_iter().map(|x| x.2).collect())
 }
 
+// Agents word one need in several ways. Fuse the rankings by reciprocal rank
+// so a page found by more than one wording rises and appears only once. The
+// number names the query that ranked the page best, for quoting.
+const WORDINGS: usize = 50;
+const SMOOTH: f32 = 60.;
+pub(crate) fn merged(
+    selection: postings::Selection<'_>,
+    queries: &[&str],
+    limit: usize,
+    refresh: bool,
+    explain: bool,
+) -> Result<Vec<(Hit, usize)>> {
+    let depth = if queries.len() > 1 {
+        limit.max(WORDINGS)
+    } else {
+        limit
+    };
+    let mut order = HashMap::new();
+    let mut out: Vec<(f32, usize, usize, Hit)> = Vec::new();
+    for (n, query) in queries.iter().enumerate() {
+        let found = search(selection, query, depth, refresh && n == 0, explain)?;
+        for (rank, hit) in found.into_iter().enumerate() {
+            let score = 1. / (SMOOTH + rank as f32);
+            let at = *order.entry(hit.id.clone()).or_insert(out.len());
+            if at == out.len() {
+                out.push((score, rank, n, hit));
+                continue;
+            }
+            let row = &mut out[at];
+            row.0 += score;
+            if rank < row.1 {
+                (row.1, row.2) = (rank, n);
+            }
+        }
+    }
+    // Stable, so equal scores keep the order of the first query.
+    out.sort_by(|a, b| b.0.total_cmp(&a.0));
+    out.truncate(limit);
+    Ok(out.into_iter().map(|x| (x.3, x.2)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn skipping_words_never_changes_a_match() {
+        let text = "Dying dye, LYING lies lye; tying ties tyre a A1 x-ray Yes yes's skies sky \
+            news early only ugly Ångström naïve e\u{301}tude 배포Deploy deploys 서버배포를 ½ ² Straße \
+            K8s İstanbul ﬁle generously arsenal 🙂ok _under_score_ being by Byes 42nd 3.14";
+        let plain = || {
+            text.split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+        };
+        assert!(runs(text).eq(plain()));
+        assert_eq!(runs("").count() + runs(" .🙂").count(), 0);
+        for query in plain().chain(["die", "lie", "tie", "a", "배포", "deploy"]) {
+            let pairs = Pairs::new(&query_words(query), |_| Ok(1.)).unwrap();
+            for word in plain() {
+                let want: Vec<_> = words(word)
+                    .iter()
+                    .filter_map(|w| pairs.terms.get(w).copied())
+                    .collect();
+                assert_eq!(
+                    pairs.terms_in(word, &mut Known::new()),
+                    want,
+                    "{query} {word}"
+                );
+            }
+        }
+    }
     #[test]
     fn words_match_inflections_and_korean_pairs() {
         assert_eq!(words("Rotations"), words("rotation"));
@@ -657,17 +794,23 @@ mod tests {
     fn nearby_pairs_outscore_scattered_words() {
         let query = query_words("tenant key rotation");
         let pairs = Pairs::new(&query, |_| Ok(1.)).unwrap();
-        let close = pairs.score("Rotation of every tenant key is automatic.");
-        let scattered = pairs.score(&format!(
-            "tenant {} key {} rotation",
-            "filler ".repeat(20),
-            "filler ".repeat(20)
-        ));
+        let close = pairs.score(
+            "Rotation of every tenant key is automatic.",
+            &mut Known::new(),
+        );
+        let scattered = pairs.score(
+            &format!(
+                "tenant {} key {} rotation",
+                "filler ".repeat(20),
+                "filler ".repeat(20)
+            ),
+            &mut Known::new(),
+        );
         assert_eq!(close, 1.);
         assert_eq!(scattered, 0.);
         // Hangul pairs compare words, not their syllable tokens.
         let pairs = Pairs::new(&query_words("배포 확인"), |_| Ok(1.)).unwrap();
-        assert_eq!(pairs.score("서버배포를 확인합니다"), 1.);
+        assert_eq!(pairs.score("서버배포를 확인합니다", &mut Known::new()), 1.);
         // One word has no neighbour to compare.
         let single = Pairs::new(&query_words("rotation"), |_| Ok(1.)).unwrap();
         assert!(single.weights.is_empty());

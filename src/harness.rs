@@ -96,6 +96,12 @@ pub struct Request {
     /// Quote one matching body line per ranked ID, or the best passage with --mode body. --cite includes the revision. Follow next for more IDs.
     #[arg(long,conflicts_with_all=["section","summary","focus","evidence","full","inspect","handoffs","line"])]
     snippets: bool,
+    /// Another wording of the same question. Repeat up to four times to get one merged ranking. Requires --mode body.
+    #[arg(long, value_name = "QUERY", conflicts_with_all=["section","focus","full","inspect","handoffs","line"])]
+    also: Vec<String>,
+    /// Shorten a quote this stream already returned to [id,line]
+    #[arg(long, requires = "stream")]
+    no_repeat: bool,
     /// Resolve a unique title and heading locally, or follow a confident single-document decision
     #[arg(long, conflicts_with_all=["section","summary"])]
     focus: bool,
@@ -513,10 +519,10 @@ fn one(
             "--follow-links requires --evidence all or gated"
         );
     }
-    if r.evidence.is_some() || r.exact || r.snippets {
+    if r.evidence.is_some() || r.exact || r.snippets || !r.also.is_empty() {
         ensure!(
             matches!(r.via, Via::Auto | Via::Search) && (!scoped || r.via == Via::Search),
-            "--evidence, --snippets and --exact require a search query"
+            "--evidence, --snippets, --also and --exact require a search query"
         );
         ensure!(!r.focus, "--exact cannot be used with --focus");
         r.via = Via::Search;
@@ -716,14 +722,25 @@ fn one(
             format: r.format(),
             branch,
         };
+        ensure!(
+            r.also.is_empty() || settings.mode == Mode::Body,
+            "--also requires --mode body"
+        );
         if settings.mode == Mode::Body {
             ensure!(
                 !r.rrf && !r.rerank && !r.focus,
                 "body ranking does not combine with --rrf, --rerank or --focus"
             );
-            let found = body::search(selected, q, limit.unwrap_or(5), r.refresh, r.explain)?;
+            let mut queries = vec![q];
+            queries.extend(r.also.iter().map(|s| s.trim()));
+            let rows = body::merged(selected, &queries, limit.unwrap_or(5), r.refresh, r.explain)?;
+            let (found, wording): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
             if r.snippets && !found.is_empty() {
-                let passages = body::Passages::new(selected, q)?;
+                let passages = queries
+                    .iter()
+                    .map(|q| body::Passages::new(selected, q))
+                    .collect::<Result<Vec<_>>>()?;
+                let passages = wording.iter().map(|&n| &passages[n]).collect::<Vec<_>>();
                 return snippets::show(&r, &found, &local, &global, Some(&passages));
             }
             return emit_hits(&r, &found, &local, &global, cache, None);

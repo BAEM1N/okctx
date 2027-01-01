@@ -135,6 +135,28 @@ fn row(
     Ok(out)
 }
 
+// An agent that searches again meets many of the same passages. Keep their
+// place in the ranking, but do not send the same text twice on a connection.
+#[derive(Default)]
+pub(super) struct Shown(std::collections::HashSet<[u8; 32]>);
+impl Shown {
+    pub(super) fn shorten(&mut self, packet: &mut Value) {
+        if packet["kind"] != "snippets" {
+            return;
+        }
+        for row in packet["rows"].as_array_mut().into_iter().flatten() {
+            let Some(row) = row.as_array_mut().filter(|r| r[3].is_string()) else {
+                continue;
+            };
+            // Includes the revision with cite, so an edited page is new again.
+            let text = Value::Array(row.clone()).to_string();
+            if !self.0.insert(*blake3::hash(text.as_bytes()).as_bytes()) {
+                row.truncate(2);
+            }
+        }
+    }
+}
+
 // Called only when a single quote will not fit. Recenter on the visible
 // match and preserve its absolute character offset in the original line.
 pub(super) fn shrink(item: &mut Value, query: &str) -> bool {
@@ -161,7 +183,7 @@ pub(super) fn show(
     found: &[Hit],
     local: &Path,
     global: &Path,
-    passages: Option<&body::Passages>,
+    passages: Option<&[&body::Passages]>,
 ) -> Result<Value> {
     // Body ranking already opened these files, so a full page is cheap.
     let page = if passages.is_some() {
@@ -171,7 +193,7 @@ pub(super) fn show(
     };
     let needle = Needle::new(&r.query);
     let mut rows = Vec::new();
-    for hit in found.iter().skip(r.offset).take(page) {
+    for (n, hit) in found.iter().enumerate().skip(r.offset).take(page) {
         let path = document_as(local, global, &hit.id, r.format())?;
         let mut bytes = Vec::new();
         let file = fs::File::open(path)?;
@@ -183,7 +205,7 @@ pub(super) fn show(
         } else {
             Some(std::str::from_utf8(&bytes)?)
         };
-        rows.push(row(r, &hit.id, raw, &needle, passages)?);
+        rows.push(row(r, &hit.id, raw, &needle, passages.map(|p| p[n]))?);
         if r.tokenizer.is_none() && serde_json::to_vec(&rows)?.len() >= r.budget as usize {
             break;
         }

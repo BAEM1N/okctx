@@ -29,6 +29,14 @@ okctx context "진동이 높으면 누구에게 연락하나" --scope project --
 okctx context project:ops/pumps.md --line 42- --budget 3000
 ```
 
+어떤 표현으로 적혀 있을지 모르면 `--also`로 다른 표현을 네 개까지 더한다. 표현마다 순위를 매긴 뒤 역순위 결합(RRF)으로 합치므로 같은 문서는 한 번만 나온다.
+
+```sh
+okctx context "진동이 높으면 누구에게 연락하나" --also "펌프 진동 비상 연락처" --scope project --mode body --snippets --limit 12 --budget 9000
+```
+
+에이전트가 여러 번 검색하면 같은 구절이 자주 되풀이된다. 스트림이나 MCP 서버에 `--no-repeat`을 붙이면 이미 보낸 구절은 `[id,line]`로 짧게 보낸다. 앞선 결과가 대화에 남아 있을 때만 쓴다.
+
 기본값으로 쓰려면 `okctx config --mode body`를 실행한다. `--under`, `--snippets`, `--evidence`, `--markdown`, 스트림, `okctx mcp --mode body`와 함께 쓸 수 있다. `--focus`, `--rrf`, `--rerank`, `--exact`와는 함께 쓸 수 없다. 공간을 비우려면 `body-v1` 폴더를 지운다.
 
 ## 본문 검색 엔진

@@ -53,6 +53,8 @@ claude mcp add --transport stdio --scope local okctx -- okctx mcp --markdown "/a
 
 For an OKF source, use `okctx mcp --project "/absolute/path/to/okf"`. Personal notes require an explicit `--scope global` or `--scope both`. Never combine those with `--markdown`. Start the server with the narrowest useful folder. Add `--watch` to apply file changes to the next request while the server is running. The host can send tool outputs to its model, including requested quotes and document names.
 
+To search body text, start with `okctx mcp --markdown docs --mode body --limit 12 --budget 9000 --no-repeat`. Searches then return quotes unless the request sets `"snippets":false`, and `also` takes up to four other wordings.
+
 ## Read just enough
 
 Each line below is an example of the **arguments** to `okctx_context`. Choose the next request from the previous result. The client handles the transport. These same objects work with `okctx context - --stream --markdown docs --under project:ops/`.

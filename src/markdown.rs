@@ -103,7 +103,7 @@ impl Header {
     }
 }
 
-fn body(raw: &str) -> &str {
+pub(crate) fn body(raw: &str) -> &str {
     let mut header = Header::default();
     let mut offset = 0;
     for line in raw.split_inclusive('\n') {

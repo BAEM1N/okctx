@@ -67,6 +67,22 @@ Share of reference documents found, 238 test questions that have them · 정답 
 | Default BM25, metadata | 31.2% | 39.9% | 49.7% |
 | `--mode body` | 50.8% | 64.3% | 77.8% |
 
+### Inside omp · omp에 연결했을 때
+
+We connected okctx to omp as an MCP server and asked 65 of the development questions, once per setup. The first row has only omp's own file tools. The model is the same `deepseek-v4.1-flash-eco`, for answers and grades. These questions were also used while building the features, so read the table as a check on a real agent, not as a held-out score.
+
+omp에 okctx를 MCP로 연결해 개발용 65문항을 경우마다 한 번씩 풀었습니다. 첫 줄은 omp의 기본 파일 도구만 썼습니다. 답변과 채점 모델은 위와 같은 `deepseek-v4.1-flash-eco`입니다. 기능을 만들 때도 쓴 문항이므로 별도 시험 점수가 아니라 실제 에이전트에서의 동작 확인으로 봐야 합니다.
+
+| Setup | Correct | Mean tokens | Median tokens |
+| --- | ---: | ---: | ---: |
+| omp alone | 75.4% | 5,863,854 | 1,539,206 |
+| omp + okctx, titles by default | 86.2% | 2,377,991 | 136,700 |
+| omp + okctx, quotes by default, `also`, `--no-repeat` | 87.7% | 2,086,792 | 187,357 |
+
+Against omp alone, the last setup used 64.4% fewer tokens (95% interval 44.5 to 78.2) and scored 12.3 points higher (3.1 to 23.1). The two okctx rows are not separable: 1.5 points (−4.6 to 7.7) and 12.2% fewer tokens (−29.6 to 37.2), with a higher median. A few long searches dominate the mean.
+
+omp만 쓸 때보다 마지막 구성은 토큰이 64.4% 적고(95% 구간 44.5~78.2) 정답률이 12.3%p 높았습니다(3.1~23.1). 두 okctx 구성끼리는 차이를 확정할 수 없습니다. 정답률 차이는 1.5%p(−4.6~7.7), 토큰 절감은 12.2%(−29.6~37.2)이고 중앙값은 오히려 높습니다. 오래 헤맨 몇 문항이 평균을 크게 좌우합니다.
+
 ### Whole questions as the query · 질문을 그대로 넣을 때
 
 A smaller set lets every tool finish indexing: 3,000 documents, including every reference document for 100 test questions. Each tool receives the full question and runs once per query on a CPU-only container with three cores. Times cover one CLI process.

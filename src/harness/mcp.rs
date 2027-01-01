@@ -42,6 +42,9 @@ pub(crate) struct Args {
     /// Subscribe to local filesystem events on the first tool call. Stop on EOF.
     #[arg(long)]
     watch: bool,
+    /// Shorten a quote this server already returned to [id,line]
+    #[arg(long)]
+    no_repeat: bool,
     /// Include revisions and source locations by default
     #[arg(long)]
     cite: bool,
@@ -87,6 +90,25 @@ fn tool(r: &Request) -> Value {
     {
         schema["properties"]["focus"] = json!({"type":"boolean","description":"Return a unique title and heading match as a section. Resume with id, section and offset. Query only."});
     }
+    if r.snippets {
+        let text = schema["properties"]["snippets"]["description"].as_str();
+        let text = format!(
+            "{} On by default. Use false for titles.",
+            text.unwrap_or_default()
+        );
+        schema["properties"]["snippets"]["description"] = json!(text);
+    }
+    if r.mode == Some(Mode::Body) {
+        schema["properties"]["also"] = json!({"type":"array","items":{"type":"string","minLength":1},"maxItems":4,"description":"Other wordings of the same query. Returns one merged ranking. Use instead of separate searches."});
+    }
+    if r.no_repeat {
+        let text = schema["properties"]["snippets"]["description"].as_str();
+        let text = format!(
+            "{} A short [id,line] row repeats a quote already returned.",
+            text.unwrap_or_default()
+        );
+        schema["properties"]["snippets"]["description"] = json!(text);
+    }
     if r.under.is_some() {
         schema["properties"]["id"]["examples"] = json!([start]);
     }
@@ -110,6 +132,7 @@ struct Host<'a> {
     legacy: bool,
     next: Instant,
     live: watch::Live,
+    shown: snippets::Shown,
 }
 
 fn error(id: &Value, code: i64, message: &str) -> Value {
@@ -180,7 +203,12 @@ impl Host<'_> {
             self.global.clone(),
             self.cache,
         ) {
-            Ok(v) => content(&v.to_string(), false),
+            Ok(mut v) => {
+                if self.base.no_repeat {
+                    self.shown.shorten(&mut v);
+                }
+                content(&v.to_string(), false)
+            }
             Err(e) => {
                 // Never return internal errors containing host paths, settings,
                 // YAML snippets or model details to a client.
@@ -333,6 +361,9 @@ pub(crate) fn run(
         limit: Some(args.limit),
         budget: args.budget,
         cite: args.cite,
+        no_repeat: args.no_repeat,
+        // Agents often leave the option out and then search again for text.
+        snippets: args.mode == "body",
         grep_on_miss: args.grep_on_miss,
         semantic_on_miss: args.semantic_on_miss,
         tree_on_miss: args.tree_on_miss,
@@ -360,6 +391,7 @@ pub(crate) fn run(
         legacy: false,
         next: Instant::now(),
         live: watch::Live::default(),
+        shown: snippets::Shown::default(),
     };
     stream::frames(|line| {
         let response = if line.len() as u64 > stream::MAX_LINE {

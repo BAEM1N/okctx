@@ -368,3 +368,43 @@ fn watch_starts_on_a_valid_call_and_is_not_a_tool_argument() {
     assert_eq!(s.call(json!({"id":"project:other/b.md"}))["isError"], true);
     s.done();
 }
+
+#[test]
+fn body_mode_quotes_by_default_and_shortens_repeats() {
+    let p = Project::new("mcp-body");
+    for (name, text) in [
+        ("a", "Page the duty lead first."),
+        ("b", "The lead is on vacation."),
+    ] {
+        p.put(
+            &format!("okf/{name}.md"),
+            &format!("---\ntype: Note\ntitle: {name}\n---\n{text}\n"),
+        );
+    }
+    let args = ["--mode", "body", "--budget", "4000", "--no-repeat"];
+    let mut s = Server::launch(&p, &args);
+    s.init("2025-11-25");
+    let first = s.push(json!({"query":"duty lead","also":["lead vacation"]}));
+    assert_eq!(first["kind"], "snippets", "{first}");
+    assert_eq!(first["rows"].as_array().unwrap().len(), 2);
+    assert!(first["rows"][0][3].is_string());
+    let again = s.push(json!({"query":"duty lead"}));
+    assert_eq!(again["rows"][0], json!(["project:a.md", 5]), "{again}");
+    // Other kinds of request keep their own rows.
+    let titles = s.push(json!({"query":"duty lead","snippets":false}));
+    assert_eq!(titles["kind"], "search");
+    assert_eq!(
+        s.push(json!({"query":"duty lead","literal":true}))["kind"],
+        "grep"
+    );
+    assert_eq!(
+        s.push(json!({"query":"a.md","path":"contains"}))["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(s.push(json!({"id":"project:a.md"}))["kind"], "outline");
+    let tool = s.rpc("tools/list", json!({}))["result"]["tools"][0].to_string();
+    assert!(tool.contains("On by default") && tool.contains("\"also\""));
+}

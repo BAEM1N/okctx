@@ -36,6 +36,7 @@ struct Turn {
     path: Option<PathMatch>,
     count: Option<bool>,
     snippets: Option<bool>,
+    also: Option<Vec<String>>,
     focus: Option<bool>,
     id: Option<String>,
     view: Option<View>,
@@ -123,7 +124,18 @@ fn apply(mut r: Request, turn: Turn) -> Result<Request> {
                 );
                 r.under = Some(branch);
             }
-            r.snippets |= turn.snippets.unwrap_or(false);
+            // A default applies to ranked searches only. Path and literal
+            // queries have their own rows.
+            let ranked =
+                turn.path.is_none() && turn.literal != Some(true) && turn.focus != Some(true);
+            r.snippets = turn.snippets.unwrap_or(r.snippets && ranked);
+            if let Some(also) = turn.also {
+                r.also = also;
+            }
+            ensure!(
+                r.also.len() <= 4 && r.also.iter().all(|s| !s.trim().is_empty()),
+                "also takes up to four non-empty queries"
+            );
             r.focus |= turn.focus.unwrap_or(false);
             ensure!(
                 !(r.focus && r.snippets)
@@ -182,10 +194,11 @@ fn apply(mut r: Request, turn: Turn) -> Result<Request> {
             ensure!(
                 turn.literal.is_none()
                     && turn.snippets.is_none()
+                    && turn.also.is_none()
                     && turn.focus.is_none()
                     && turn.path.is_none()
                     && turn.count.is_none(),
-                "literal, snippets, focus and path options require query"
+                "literal, snippets, also, focus and path options require query"
             );
             ensure!(
                 turn.under.is_none(),
@@ -224,6 +237,7 @@ fn apply(mut r: Request, turn: Turn) -> Result<Request> {
             r.query = key;
             r.focus = false;
             r.snippets = false;
+            r.also.clear();
             r.summary = false;
             r.mode = None;
             r.exact = false;
@@ -264,7 +278,7 @@ pub(super) fn protocol() -> Value {
         "input":"One JSON string or object per line. Specify query or id, never both.",
         "max_line_bytes":MAX_LINE,
         "shared":["offset","limit","budget","cite"],
-        "query":["under","literal","snippets","focus","path","count"],
+        "query":["under","literal","snippets","also","focus","path","count"],
         "path":"contains or prefix, case-sensitive relative to under. count=true returns one total instead of IDs.",
         "id":["view","section","line","if_revision"],
         "document_views":["outline","summary","inspect","full"],
@@ -310,6 +324,7 @@ pub(super) fn run(
     native::start_stream();
     let _session = store::stream(cache, r.stable_index);
     let mut live = watch::Live::default();
+    let mut shown = snippets::Shown::default();
     frames(|line| {
         let object = line.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{');
         let req = (|| -> Result<Request> {
@@ -326,7 +341,12 @@ pub(super) fn run(
             one(q, home, local.to_owned(), global.to_owned(), cache)
         });
         match outcome {
-            Ok(v) => println!("{v}"),
+            Ok(mut v) => {
+                if r.no_repeat {
+                    shown.shorten(&mut v);
+                }
+                println!("{v}")
+            }
             Err(e) => {
                 eprintln!("stream query failed: {e}");
                 let mut reply = json!({"kind":"error"});

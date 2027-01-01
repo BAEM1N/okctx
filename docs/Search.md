@@ -29,6 +29,14 @@ okctx context "who to call when vibration is high" --scope project --mode body -
 okctx context project:ops/pumps.md --line 42- --budget 3000
 ```
 
+When you are unsure of the wording, add up to four alternatives with `--also`. okctx ranks each one and merges them with reciprocal rank fusion, so a page appears once.
+
+```sh
+okctx context "who to call when vibration is high" --also "pump vibration escalation contact" --scope project --mode body --snippets --limit 12 --budget 9000
+```
+
+An agent that searches repeatedly sees many of the same quotes. With `--no-repeat`, a stream or MCP server shortens a quote it has already returned to `[id,line]`. Use it only when the reader still has the earlier results.
+
 To make it the default, run `okctx config --mode body`. It works with `--under`, `--snippets`, `--evidence`, `--markdown`, streams and `okctx mcp --mode body`. It does not combine with `--focus`, `--rrf`, `--rerank` or `--exact`. Delete the `body-v1` folder to reclaim the space.
 
 ## Body search engines

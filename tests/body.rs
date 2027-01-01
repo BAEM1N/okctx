@@ -171,6 +171,94 @@ fn snippets_quote_the_best_passage_and_reading_resumes_there() {
 }
 
 #[test]
+fn wordings_merge_into_one_ranking_and_repeats_are_shortened() {
+    let p = Project::new("body-also");
+    p.put(
+        "okf/a.md",
+        &note("A", "Replace the pump seal when it leaks."),
+    );
+    p.put(
+        "okf/b.md",
+        &note("B", "A dripping gasket needs a new ring."),
+    );
+    p.put("okf/c.md", &note("C", "Pump seal and gasket stock list."));
+    let base = [
+        "context",
+        "pump seal",
+        "--scope",
+        "project",
+        "--mode",
+        "body",
+    ];
+    let full = ["--snippets", "--limit", "5", "--budget", "4000"];
+    let one = p.json(&[&base[..], &full].concat());
+    assert_eq!(one["rows"].as_array().unwrap().len(), 2);
+    let all = p.json(&[&base[..], &full, &["--also", "dripping gasket"]].concat());
+    let rows = all["rows"].as_array().unwrap();
+    // C answers both wordings, so it comes first, once.
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0][0], "project:c.md");
+    let b = rows.iter().find(|r| r[0] == "project:b.md").unwrap();
+    assert!(b[3].as_str().unwrap().contains("dripping gasket"));
+    // Paging walks the merged list without repeats.
+    let mut ids = vec![];
+    for offset in ["0", "1", "2"] {
+        let page = [
+            "--also",
+            "dripping gasket",
+            "--limit",
+            "3",
+            "--offset",
+            offset,
+        ];
+        ids.push(p.json(&[&base[..], &page].concat())["rows"][0][0].clone());
+    }
+    assert_eq!(ids, rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>());
+    p.fails(&[
+        "context", "pump", "--scope", "project", "--mode", "bm25", "--also", "seal",
+    ]);
+    p.fails(&["context", "project:a.md", "--also", "seal"]);
+
+    let args = [
+        "--scope",
+        "project",
+        "--mode",
+        "body",
+        "--no-repeat",
+        "--budget",
+        "4000",
+    ];
+    let ask = r#"{"query":"pump seal","also":["dripping gasket"],"snippets":true}"#;
+    let other = r#"{"query":"stock list","snippets":true}"#;
+    let out = p.stream(&args, &format!("{ask}\n{ask}\n{other}\n{{\"query\":\"x\",\"also\":[\"\"]}}\n{{\"id\":\"project:a.md\",\"also\":[\"x\"]}}\n"));
+    let out: Vec<serde_json::Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let lens = |v: &serde_json::Value| -> Vec<usize> {
+        v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_array().unwrap().len())
+            .collect()
+    };
+    assert_eq!(lens(&out[0]), [4, 4, 4]);
+    assert_eq!(lens(&out[1]), [2, 2, 2]);
+    assert_eq!(out[1]["rows"][0][1], out[0]["rows"][0][1]);
+    assert_eq!(out[3]["kind"], "error");
+    assert_eq!(out[4]["kind"], "error");
+    // An edited page is quoted again.
+    p.put(
+        "okf/c.md",
+        &note("C", "Pump seal and gasket stock list, counted weekly."),
+    );
+    let again = p.json(&[&base[..], &full].concat());
+    assert!(again.to_string().contains("counted weekly"));
+}
+
+#[test]
 fn edits_and_deletions_update_only_what_changed() {
     let p = sample("body-update");
     assert_eq!(ids(&p, "rotation", &[]).len(), 1);
