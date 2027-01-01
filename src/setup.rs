@@ -216,7 +216,7 @@ fn prepare(backend: Backend) -> Result<()> {
 pub fn run(home: &Path, local: &Path, mut args: Setup) -> Result<()> {
     let mut cfg = Settings::resolve(home, None, None, None, Default::default(), false)?;
     let current = match (cfg.mode, cfg.model) {
-        (Mode::Bm25, _) => Embedding::Off,
+        (Mode::Bm25 | Mode::Body, _) => Embedding::Off,
         (_, Backend::Gemma) => Embedding::Gemma,
         (_, Backend::Qwen) => Embedding::Qwen,
         (_, Backend::Both) => Embedding::Both,
@@ -313,7 +313,9 @@ pub fn run(home: &Path, local: &Path, mut args: Setup) -> Result<()> {
     if let Some(embedding) = args.embedding {
         cfg.embeddings_disabled = embedding == Embedding::Off;
         if cfg.embeddings_disabled {
-            cfg.mode = Mode::Bm25
+            if cfg.mode != Mode::Body {
+                cfg.mode = Mode::Bm25
+            }
         } else {
             cfg.model = match embedding {
                 Embedding::Gemma => Backend::Gemma,
@@ -321,7 +323,7 @@ pub fn run(home: &Path, local: &Path, mut args: Setup) -> Result<()> {
                 Embedding::Both => Backend::Both,
                 _ => unreachable!(),
             };
-            if cfg.mode == Mode::Bm25 {
+            if matches!(cfg.mode, Mode::Bm25 | Mode::Body) {
                 cfg.mode = Mode::Semantic
             }
         }

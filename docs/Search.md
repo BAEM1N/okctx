@@ -11,6 +11,19 @@ okctx search deploy --scope project --mode bm25 --compact
 okctx grep "build ID" --scope project --explain
 ```
 
+## Rank complete documents
+
+`--mode body` ranks by everything in the file, not only the title, tags, path, type and description. Use it when the answer can sit anywhere in a long page, or when descriptions are missing or generic.
+
+```sh
+okctx context "rotation interval for tenant keys" --scope project --mode body --limit 5
+okctx context "rotation interval for tenant keys" --scope project --mode body --evidence all --limit 3 --budget 20000
+```
+
+The first use reads every document once and writes a [Tantivy](https://github.com/quickwit-oss/tantivy) index under `body-v1` in the cache folder. Later searches update only the files that changed. The index holds terms and document numbers, never the text itself, and no model or network access is involved. Titles count three times. The top 100 pages are then reread, and pages where neighbouring query words also sit within four words of each other move up. English words match their inflections, and Hangul uses the same overlapping pairs as BM25.
+
+To make it the default, run `okctx config --mode body`. It works with `--under`, `--snippets`, `--evidence`, `--markdown`, streams and `okctx mcp --mode body`. It does not combine with `--focus`, `--rrf`, `--rerank` or `--exact`. Delete the `body-v1` folder to reclaim the space.
+
 ## Body search engines
 
 By default, `auto` searches in process with Rust and stops at the requested limit. Compare `--engine rust` and `--engine rg`. Missing rg falls back to Rust. Matches are verified against Markdown bodies.

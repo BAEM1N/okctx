@@ -716,6 +716,14 @@ fn one(
             format: r.format(),
             branch,
         };
+        if settings.mode == Mode::Body {
+            ensure!(
+                !r.rrf && !r.rerank && !r.focus,
+                "body ranking does not combine with --rrf, --rerank or --focus"
+            );
+            let found = body::search(selected, q, limit.unwrap_or(5), r.refresh, r.explain)?;
+            return emit_hits(&r, &found, &local, &global, cache, None);
+        }
         if !r.refresh
             && !r.exact
             && matches!(r.mode, Some(Mode::Cascade | Mode::Remote | Mode::Staged))

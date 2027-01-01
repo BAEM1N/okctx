@@ -1,0 +1,203 @@
+mod common;
+use common::Project;
+use serde_json::{Value, json};
+
+fn note(title: &str, body: &str) -> String {
+    format!("---\ntype: Note\ntitle: {title}\ndescription: short\n---\n{body}\n")
+}
+fn ids(p: &Project, query: &str, extra: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        "context", query, "--mode", "body", "--scope", "project", "--budget", "4000",
+    ];
+    args.extend(extra);
+    let v = p.json(&args);
+    assert_eq!(v["kind"], "search", "{v}");
+    v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[0].as_str().unwrap().to_owned())
+        .collect()
+}
+fn sample(name: &str) -> Project {
+    let p = Project::new(name);
+    p.put(
+        "okf/ops/keys.md",
+        &note("Alpha", "The rotation interval is ninety days."),
+    );
+    p.put("okf/ops/deploy.md", &note("Beta", "서버배포를 진행합니다."));
+    p.put("okf/web/page.md", &note("Gamma", "Nothing related here."));
+    p
+}
+
+#[test]
+fn finds_text_that_metadata_search_cannot_see() {
+    let p = sample("body-find");
+    let plain = p.json(&[
+        "context", "rotation", "--mode", "bm25", "--scope", "project",
+    ]);
+    assert_eq!(plain["rows"], json!([]));
+    // Inflections, Korean substrings and a folder limit.
+    assert_eq!(
+        ids(&p, "what are the rotations?", &[]),
+        ["project:ops/keys.md"]
+    );
+    assert_eq!(ids(&p, "배포", &[]), ["project:ops/deploy.md"]);
+    assert!(ids(&p, "rotation", &["--under", "project:web/"]).is_empty());
+    assert_eq!(
+        ids(&p, "rotation", &["--under", "project:ops/"]),
+        ["project:ops/keys.md"]
+    );
+    let rows = p.json(&[
+        "search",
+        "rotation",
+        "--mode",
+        "body",
+        "--scope",
+        "project",
+        "--compact",
+    ]);
+    assert_eq!(rows, json!([["project:ops/keys.md", "Alpha"]]));
+    let read = p.json(&[
+        "context",
+        "rotation",
+        "--mode",
+        "body",
+        "--scope",
+        "project",
+        "--evidence",
+        "all",
+        "--budget",
+        "1000",
+    ]);
+    assert_eq!(
+        read["rows"][0][1],
+        "The rotation interval is ninety days.\n"
+    );
+}
+
+#[test]
+fn a_matching_sentence_beats_scattered_mentions() {
+    let p = Project::new("body-near");
+    let gap = "unrelated filler text ".repeat(12);
+    // More mentions in total, never next to each other.
+    let loose = format!("tenant tenant {gap} rotation rotation {gap} interval interval {gap}");
+    p.put("okf/loose.md", &note("Loose", &loose));
+    p.put(
+        "okf/exact.md",
+        &note(
+            "Exact",
+            &format!("{gap}{gap}The tenant rotation interval is ninety days. {gap}{gap}"),
+        ),
+    );
+    assert_eq!(
+        ids(&p, "tenant rotation interval", &[])[0],
+        "project:exact.md"
+    );
+    assert_eq!(
+        ids(&p, "tenant rotation interval", &["--limit", "1"]),
+        ["project:exact.md"]
+    );
+}
+
+#[test]
+fn edits_and_deletions_update_only_what_changed() {
+    let p = sample("body-update");
+    assert_eq!(ids(&p, "rotation", &[]).len(), 1);
+    p.put("okf/ops/keys.md", &note("Alpha", "Now about tunnels only."));
+    std::fs::remove_file(p.path("okf/ops/deploy.md")).unwrap();
+    // The catalog check finds the edit, without --refresh rebuilding the rest.
+    assert!(p.run(&["watch", "--once"]).status.success());
+    let out = p.run(&[
+        "context",
+        "tunnel",
+        "--mode",
+        "body",
+        "--scope",
+        "project",
+        "--explain",
+    ]);
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(log.contains("body index: added=1 removed=2"), "{log}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["rows"][0][0], "project:ops/keys.md");
+    assert!(ids(&p, "rotation", &[]).is_empty());
+    assert!(ids(&p, "배포", &[]).is_empty());
+}
+
+#[test]
+fn a_replaced_catalog_never_reuses_old_row_ids() {
+    let p = sample("body-reset");
+    assert_eq!(ids(&p, "rotation", &[]), ["project:ops/keys.md"]);
+    for f in std::fs::read_dir(p.path("cache")).unwrap() {
+        let f = f.unwrap().path();
+        if f.is_file() {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+    // Row 1 now belongs to a different document.
+    std::fs::remove_file(p.path("okf/ops/keys.md")).unwrap();
+    p.put("okf/a.md", &note("First", "A page about billing."));
+    assert!(ids(&p, "rotation", &[]).is_empty());
+    assert_eq!(ids(&p, "billing", &[]), ["project:a.md"]);
+}
+
+#[test]
+fn concurrent_first_use_builds_one_consistent_index() {
+    let p = sample("body-race");
+    for i in 0..200 {
+        p.put(&format!("okf/many/{i}.md"), &note("Filler", "common words"));
+    }
+    let args = [
+        "context", "rotation", "--mode", "body", "--scope", "project",
+    ];
+    let children: Vec<_> = (0..4)
+        .map(|_| {
+            p.command()
+                .args(args)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut succeeded = 0;
+    for c in children {
+        let out = c.wait_with_output().unwrap();
+        // The shared catalog may refuse a simultaneous first write. Any
+        // answer that is returned has to be complete.
+        if out.status.success() {
+            succeeded += 1;
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(v["rows"][0][0], "project:ops/keys.md");
+        }
+    }
+    assert!(succeeded > 0);
+    assert_eq!(ids(&p, "rotation", &[]), ["project:ops/keys.md"]);
+}
+
+#[test]
+fn rejects_combinations_and_works_in_streams_and_markdown_folders() {
+    let p = sample("body-options");
+    for flag in ["--focus", "--rrf", "--rerank", "--exact"] {
+        p.fails(&["context", "rotation", "--mode", "body", flag]);
+    }
+    let out = p.stream(
+        &["--mode", "body", "--scope", "project"],
+        "\"rotation\"\n\"배포\"\n",
+    );
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["rows"][0][0], "project:ops/keys.md");
+    assert_eq!(lines[1]["rows"][0][0], "project:ops/deploy.md");
+    p.put("notes/plain.md", "# Plain\n\nThe quota resets on Monday.\n");
+    let v = p.json(&["context", "quota", "--mode", "body", "--markdown", "notes"]);
+    assert_eq!(v["rows"][0][0], "project:plain.md");
+    // Body ranking can be the saved default.
+    assert!(p.run(&["config", "--mode", "body"]).status.success());
+    let v = p.json(&["context", "rotation", "--scope", "project"]);
+    assert_eq!(v["rows"][0][0], "project:ops/keys.md");
+}

@@ -314,7 +314,7 @@ pub fn comparison(q: &str) -> bool {
 }
 impl Plan {
     pub fn constrain(&mut self, disabled: bool) {
-        if disabled && self.mode != Mode::Bm25 {
+        if disabled && !matches!(self.mode, Mode::Bm25 | Mode::Body) {
             self.mode = Mode::Bm25;
             self.reason = Some("embeddings_disabled".into());
         }

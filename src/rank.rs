@@ -16,6 +16,8 @@ pub enum Mode {
     Adaptive,
     Hybrid,
     Bm25,
+    /// Rank complete Markdown bodies with a local full-text index, built on first use
+    Body,
     Semantic,
 }
 
@@ -238,6 +240,11 @@ pub fn rank(
             "remote requires a limit <= 32 and no --exact, --rrf or --rerank"
         );
     }
+    // Body ranking reads its own index and never reaches the metadata rankers.
+    ensure!(
+        settings.mode != Mode::Body,
+        "body ranking does not combine with this option"
+    );
     let source_mode = settings.mode;
     if matches!(source_mode, Mode::Cascade | Mode::Remote | Mode::Staged) {
         let candidates = pool(&settings, limit);
@@ -319,7 +326,7 @@ pub fn rank(
     for (index, (sim, bm)) in sims.into_iter().zip(scores).enumerate() {
         let bm = if mode == Mode::Semantic { 0. } else { bm };
         let score = match mode {
-            Mode::Adaptive | Mode::Cascade | Mode::Remote | Mode::Staged => {
+            Mode::Adaptive | Mode::Body | Mode::Cascade | Mode::Remote | Mode::Staged => {
                 unreachable!("route resolved before scoring")
             }
             Mode::Bm25 => bm,

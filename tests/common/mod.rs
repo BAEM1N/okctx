@@ -32,6 +32,7 @@ impl Project {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
     }
+    #[allow(dead_code)]
     pub fn get(&self, name: &str) -> String {
         fs::read_to_string(self.path(name)).unwrap()
     }

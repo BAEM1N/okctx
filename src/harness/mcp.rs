@@ -28,7 +28,7 @@ pub(crate) struct Args {
     #[arg(long,default_value_t=5,value_parser=clap::value_parser!(u32).range(1..=100))]
     limit: u32,
     /// Local retrieval only. No decision service or model download.
-    #[arg(long,default_value="bm25",value_parser=["bm25","staged","cascade","adaptive","semantic","hybrid"])]
+    #[arg(long,default_value="bm25",value_parser=["bm25","body","staged","cascade","adaptive","semantic","hybrid"])]
     mode: String,
     /// Try literal body search only on an empty Markdown BM25 result in a small folder
     #[arg(long,requires="markdown",value_name="N",value_parser=clap::value_parser!(u16).range(1..))]

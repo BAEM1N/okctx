@@ -162,7 +162,7 @@ pub(crate) fn run(
                     "Set the trusted LiteLLM URL and key in the environment or use --decision off.",
                 );
             }
-            if md.is_none() && cfg.mode != Mode::Bm25 {
+            if md.is_none() && !matches!(cfg.mode, Mode::Bm25 | Mode::Body) {
                 let selected: &[&str] = match cfg.model {
                     Backend::Gemma => &["gemma"],
                     Backend::Qwen => &["qwen"],

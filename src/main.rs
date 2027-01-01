@@ -9,6 +9,7 @@ use std::{
 };
 mod agent;
 mod ann;
+mod body;
 mod catalog;
 mod connect;
 mod decision;
@@ -77,7 +78,7 @@ impl Settings {
             return Ok(requested);
         }
         ensure!(
-            !matches!(self.mode, Mode::Bm25 | Mode::Remote),
+            !matches!(self.mode, Mode::Bm25 | Mode::Body | Mode::Remote),
             "--exact requires vector search. Use --mode semantic or --mode hybrid with an installed model"
         );
         self.exact = true;
@@ -109,12 +110,12 @@ impl Settings {
             },
             Err(e) => return Err(e.into()),
         };
-        if model.is_some() || mode.is_some_and(|m| m != Mode::Bm25) {
+        if model.is_some() || mode.is_some_and(|m| !matches!(m, Mode::Bm25 | Mode::Body)) {
             cfg.embeddings_disabled = false;
         }
         if let Some(m) = model {
             cfg.model = m;
-            if cfg.mode == Mode::Bm25 {
+            if matches!(cfg.mode, Mode::Bm25 | Mode::Body) {
                 cfg.mode = Mode::Semantic
             }
         }
@@ -800,7 +801,19 @@ fn main() -> Result<()> {
                 format: Format::Okf,
                 branch: branch.as_deref(),
             };
-            let direct = if cached
+            let direct = if settings.mode == Mode::Body {
+                ensure!(
+                    !rrf && !rerank,
+                    "body ranking does not combine with --rrf or --rerank"
+                );
+                Some(body::search(
+                    selected,
+                    &query,
+                    limit.unwrap_or(5),
+                    refresh,
+                    explain,
+                )?)
+            } else if cached
                 && !refresh
                 && !exact
                 && matches!(mode, Some(Mode::Cascade | Mode::Remote | Mode::Staged))
@@ -918,8 +931,12 @@ fn document_as(local: &Path, global: &Path, id_arg: &str, format: Format) -> Res
         _ => anyhow::bail!("unknown scope"),
     }
     .canonicalize()?;
+    document_in(&root, key, format)
+}
+// The root must already be canonical.
+fn document_in(root: &Path, key: &str, format: Format) -> Result<PathBuf> {
     ensure!(format.valid_key(key), "invalid path");
-    let mut path = root.clone();
+    let mut path = root.to_owned();
     for part in key.split('/') {
         path.push(part);
         ensure!(!grep::is_link(&path.symlink_metadata()?), "link")

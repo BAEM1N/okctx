@@ -60,6 +60,7 @@ flowchart LR
 | --- | --- | --- |
 | Document and heading | `context --focus` | Matching section |
 | Title or tag | `--mode bm25` | IDs and titles |
+| Words that may appear anywhere in the page | `--mode body` | IDs and titles, from a local full-text index |
 | Meaning, but different vocabulary | `--mode semantic` | One or more passages based on score gaps |
 | Filename or service identifier | `--mode hybrid` | Candidates ranked by terms and vectors |
 | Part of a file name or path | `find` | Document IDs |
